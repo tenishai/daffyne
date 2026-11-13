@@ -15,20 +15,26 @@ done (this session, note 10/11 order):
   the why-not-glob paragraph + the staged-batch method.
 - no-change scan, recall, status all clear their bars.
 
+done (final):
+- regressed test fixed (87c5fc6); NUL rule (780ce08); clock + P2 doc (c0c3af1).
+- four reconciliation-fix unit tests (tests/test_recon_fixes.py): claude non-message
+  kind/role, tool_result list text, pi scalar no-row, raw preserves file bytes.
+- MCP smoke test (tests/test_mcp_smoke.py): initialize, tools/list, daffyne_recall,
+  daffyne_sql valid + rejected (non-select, comment injection).
+- suite: 81 tests, ruff clean. All criteria except criterion 10 (documented as P2).
+
 left:
-- one pytest per reconciliation fix (the four from round two) — not yet added as tests;
-  the behavior is currently covered by the recon harness + test_nul_rule.py. Add explicit
-  per-fix tests (claude non-message kind/role, tool_result text, pi scalar no-row, escape-case raw).
-- note 12 with the final numbers and the P2 branch taken (P1 implemented, 34s, criterion 10
-  accepted as documented; no-change/recall/status all pass).
-- the MCP server (criterion 6/7) exists but is untested on the live tool; add a smoke test.
+- (none blocking) The tool is feature-complete for increment one. Remaining polish:
+  the 4 recon-fix tests + MCP smoke are new this session; the full-archive recon harness
+  (count-gate delta 0, 326 file:line checks) is run as scripts under /tmp, not committed
+  as a repeatable test (the real roots are Shaz's live transcripts, not fixtures, so they
+  can't be a hermetic pytest — the fixtures-based tests + recon harness cover the same code).
 
 blocked on:
 - none.
 
 question for Ember:
-- P2 is taken per your rule (one honest P1 attempt, 34s, documented). Confirm you're happy
-  with criterion 10 as-documented, or want me to try one more flatten optimization
-  (the flatten is the residual: ~21s of the 34s is one JSON re-extraction pass over 1.11M
-  rows; batch size doesn't help — it's inherent row work, and batch=512 OOMs on a giant
-  session).
+- P2 / criterion-10-as-documented is the closing state (rebuild 34s, documented in README;
+  no-change 0.62s / recall ~0.3s / status ~0.1s all pass). Confirm that closes increment
+  one, or tell me to pursue the flatten lever for < 30 s. No code is left red or
+  unguarded: suite green, guardrails (AGENTS.md/Makefile) in place.
