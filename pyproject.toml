@@ -17,6 +17,9 @@ dev = ["pytest>=8", "ruff>=0.4,<0.9"]
 [project.scripts]
 daffyne = "daffyne.cli:main"
 
+[project.entry-points."techne.recall_sources"]
+daffyne = "daffyne.techne_source:DaffyneSource"
+
 [build-system]
 requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"

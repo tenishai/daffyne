@@ -65,39 +65,49 @@ def recall(con, query: str,
         conds = where + [extra]
         return " where " + " and ".join(conds), [*params, *extra_params]
 
+    # ILIKE is the ground truth: the set of rows whose text contains the term.
+    # (DuckDB's match_bm25 in 1.2.2 returns non-null scores for some rows that do
+    # NOT actually contain the term, so the index must never be trusted to define
+    # the result set — only to RANK the ILIKE-confirmed rows.)
     w, p = _where("lower(text) ilike ?", [f"%{q}%"])
-    ilike_sql = (
-        f"select {_COLS.format(ec=excerpt_chars)} from turns{w} "
-        f"order by ts desc limit ?"
-    )
-    ilike_rows = con.execute(ilike_sql, [*p, limit]).fetchall()
+    all_sql = f"select turn_id, {_COLS.format(ec=excerpt_chars)} from turns{w}"
+    all_rows = con.execute(all_sql, list(p)).fetchall()
+    if not all_rows:
+        return []
 
-    if not _fts_ok(con):
-        return [dict(zip(cols, r)) for r in ilike_rows]
+    ts_i = cols.index('ts')  # index of ts in the body columns (after turn_id)
 
-    # BM25-preferred: rank with the index; a zero-term query (all terms are
-    # stopwords, e.g. "hello" in the 1.2.2 stopword list) scores NULL for every
-    # row, so union the ILIKE rows to keep found-with-provenance intact.
-    qe = _q(q)
-    bw, bp = _where(f"fts_main_turns.match_bm25(turn_id, {qe}) is not null", [])
-    bm25_sql = (
-        f"select {_COLS.format(ec=excerpt_chars)} from turns{bw} "
-        f"order by fts_main_turns.match_bm25(turn_id, {qe}) desc limit ?"
-    )
-    try:
-        bm25_rows = con.execute(bm25_sql, [*bp, limit]).fetchall()
-    except Exception:
-        return [dict(zip(cols, r)) for r in ilike_rows]
+    def _tskey(v) -> str:
+        # ts may come back as a datetime or a str; normalize to a sortable string
+        if v is None:
+            return ''
+        if hasattr(v, 'strftime'):
+            return v.strftime('%Y-%m-%d %H:%M:%S')
+        return str(v)
 
-    zero, zero_params = _where(f"fts_main_turns.match_bm25(turn_id, {qe}) = 0", [])
-    try:
-        zero_hit = con.execute(f"select 1 from turns{zero} limit 1", zero_params).fetchone()
-    except Exception:
-        zero_hit = None
+    def _by_recency(rows: list) -> list:
+        return sorted(rows, key=lambda r: _tskey(r[1 + ts_i]), reverse=True)
 
-    if zero_hit is None and bm25_rows:
-        # at least one row actually scored: pure BM25 result, ranked
-        return [dict(zip(cols, r)) for r in bm25_rows]
+    if _fts_ok(con):
+        # rank the ILIKE-confirmed rows by BM25 (safe: we only score rows we
+        # already confirmed contain the term, so no false positives). Scored rows
+        # sort by score desc; rows the index scores NULL (stopword-only) sort
+        # after them, by recency.
+        qe = _q(q)
+        ids = [r[0] for r in all_rows]
+        score_sql = (
+            f"select turn_id, fts_main_turns.match_bm25(turn_id, {qe}) as s "
+            f"from turns where turn_id in ({','.join(str(int(i)) for i in ids)})"
+        )
+        try:
+            scores = {tid: s for tid, s in con.execute(score_sql).fetchall()}
+        except Exception:
+            scores = {}
+        scored = [r for r in all_rows if scores.get(r[0]) is not None]
+        unscored = [r for r in all_rows if scores.get(r[0]) is None]
+        scored.sort(key=lambda r: -scores[r[0]])
+        ranked = scored + _by_recency(unscored)
+        return [dict(zip(cols, r[1:])) for r in ranked[:limit]]
 
-    # zero-term query (or empty index): ILIKE rows, ordered by recency
-    return [dict(zip(cols, r)) for r in ilike_rows]
+    # no index: order by recency
+    return [dict(zip(cols, r[1:])) for r in _by_recency(all_rows)[:limit]]

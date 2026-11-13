@@ -89,7 +89,196 @@ def _other_text(event: dict) -> str:
         v = event.get(key)
         if isinstance(v, str) and v:
             parts.append(v)
-    return " ".join(p for p in parts if p).strip()
+    return " " .join(p for p in parts if p).strip()
+
+
+# ---------------------------------------------------------------------------
+# Bulk load: one read_json_auto per file, flattened in DuckDB (no per-row Python)
+# ---------------------------------------------------------------------------
+
+# read_json_auto: parse each line as a JSON value (records=false keeps the whole
+# line as one column named `line`). We alias it `ev` and flatten from there.
+JSONL_OPTS = "format='newline_delimited', records=false, columns={'line':'JSON'}"
+
+# The message.content path, parenthesized for 1.2.2 arrow/binder safety.
+MC = "(ev -> '$.message.content')"
+IS_ARR = "json_type(" + MC + ") = 'ARRAY'"
+IS_STR = "json_type(" + MC + ") = 'VARCHAR'"
+# array length, or 0 when content is not an array
+N = "coalesce((case when " + IS_ARR + " then json_array_length(" + MC + ") end), 0)"
+# block index: a correlated per-row expansion. 1.2.2's generate_series does NOT
+# row-scope a scalar bound (it cross-joins), so use LATERAL + unnest(range(...)).
+# range(0, N+1) yields 0..N: for a scalar content (N=0) that is just [0] (one row,
+# b=null); for an array of length L it is 0..L (L real blocks + one null-tail).
+# json_array_length returns HUGEINT; cast to bigint so range() binds (HUGEINT +
+# a literal promotes to HUGEINT, which range() rejects).
+BLOCK_IDX = "LATERAL (select unnest(range(0::bigint, cast(" + N + " as bigint) + 1::bigint)) as i)"
+# the block element: arrays index directly; scalars have no block (b is null).
+BLOCK = "case when " + IS_ARR + " then (" + MC + " -> i) else null end"
+
+# a real block: b is non-null (true only for in-bounds array indices). The emit
+# rule mirrors parse_line exactly: an event with no array content yields exactly
+# one 'other'/'text' row (i=0, b=null); an array yields one row per real block.
+# The null-tail (i == N on an array) has b=null and is dropped.
+# Note: json_type(null) is NULL (not FALSE), so IS_ARR must be coalesced for the
+# "not IS_ARR" branch to fire on events that have no message at all (e.g. a pi
+# session header).
+IS_ARRF = "coalesce(" + IS_ARR + ", false)"
+IS_REALBLOCK = "b is not null"
+EMIT_WHERE = ("(" + IS_ARR + " and " + IS_REALBLOCK + ") or "
+              "(not " + IS_ARRF + " and i = 0)")
+
+_BULK_HEAD = (
+    "with base as (select line as ev, row_number() over () as ln "
+    "from read_json_auto(?1, " + JSONL_OPTS + "))"
+)
+
+# a CTE of the file's tool_use blocks, keyed by (ln, tool_use_id), for the
+# tool_result -> name backfill. Built on idx (the per-block expansion).
+# A tool_use block's id is at $.id (the tool_result references it via
+# $.tool_use_id); the join matches a tool_result's $.tool_use_id to the
+# tool_use's $.id on the same line.
+_TU_CTE = (
+    "tu as (select ln, "
+    "json_extract_string(b, '$.id') as tuid, "
+    "json_extract_string(b, '$.name') as name "
+    "from idx where json_extract_string(b, '$.type') = 'tool_use')"
+)
+
+
+def _bulk_select(source: str) -> str:
+    """The SELECT that flattens one file's events into turns-shaped columns.
+
+    Column order MUST match _INSERT_COLS below: turn_id, source, file, line,
+    session_id, project, ts, role, kind, tool_name, text, event_type, raw.
+    turn_id and file are supplied by the surrounding insert (see _bulk_insert).
+    """
+    if source == "pi":
+        # pi messages carry no per-event cwd; the header's cwd is the project.
+        project = ("case when json_extract_string(ev, '$.type') = 'session' "
+                   "then json_extract_string(ev, '$.cwd') else ?2 end")
+        session_id = "json_extract_string(ev, '$.id')"
+        role = "json_extract_string(ev, '$.message.role')"
+        # pi: only array content yields block rows; non-list content (and the
+        # session header) produces a single 'other' row with the event text.
+        kind = (
+            "case when " + IS_ARR + " then coalesce(json_extract_string(b, '$.type'), 'other') "
+            "else 'other' end"
+        )
+        tool_name = (
+            "case when json_extract_string(b, '$.type') = 'tool_use' "
+            "then json_extract_string(b, '$.name') end"
+        )
+        text = _flatten_case("pi")
+        event_type = "coalesce(json_extract_string(ev, '$.type'), '')"
+        ts = "json_extract_string(ev, '$.timestamp')"
+        return _build_select(session_id, project, role, kind, tool_name, text, event_type, ts)
+    # claude-code
+    project = "json_extract_string(ev, '$.cwd')"
+    session_id = "json_extract_string(ev, '$.sessionId')"
+    role = "json_extract_string(ev, '$.message.role')"
+    kind = (
+        "case\n"
+        "  when json_extract_string(ev, '$.type') not in "
+        "('user','assistant','system') then 'other'\n"
+        "  when " + IS_ARR + " then\n"
+        "    case when json_extract_string(b, '$.type') in "
+        "('text','thinking','tool_use','tool_result','image') "
+        "then json_extract_string(b, '$.type')\n"
+        "         else 'other' end\n"
+        "  else 'text' end"
+    )
+    # tool_use -> its own name; tool_result -> backfill from a tool_use block on
+    # the same event line (matching parse_line's id_to_name, same-line only).
+    # `tu` is a CTE of the file's tool_use blocks (ln, tool_use_id, name); the
+    # main select LEFT JOINs it on line + tool_use_id so a tool_result picks up
+    # its tool_use's name. tool_use blocks themselves use their own name.
+    tool_name = (
+        "coalesce("
+        "case when json_extract_string(b, '$.type') = 'tool_use' "
+        "then json_extract_string(b, '$.name') end,"
+        "tu.name)"
+    )
+    text = _flatten_case("claude-code")
+    event_type = "coalesce(json_extract_string(ev, '$.type'), '')"
+    ts = "json_extract_string(ev, '$.timestamp')"
+    # join the tool_use CTE so a tool_result block resolves its tool_use's name;
+    # the join is null-safe (LEFT) and only matches on (line, tool_use_id), so
+    # non-tool_result rows (and tool_use rows, which use their own name) are
+    # unaffected — tu.name is null for them and the CASE short-circuits.
+    join = (" left join tu on tu.ln = idx.ln and tu.tuid is not null and "
+            "tu.tuid = json_extract_string(b, '$.tool_use_id')")
+    return _build_select(session_id, project, role, kind, tool_name, text,
+                         event_type, ts, join=join)
+
+
+def _build_select(session_id, project, role, kind, tool_name, text, event_type, ts,
+                  join: str = "") -> str:
+    """Assemble the flatten SELECT from its per-source column expressions.
+
+    Column order MUST match _BULK_OUT_COLS: line, session_id, project, ts,
+    role, kind, tool_name, text, event_type, raw. ts is normalized to naive-UTC
+    (matching _ts) via try_cast; an unparseable/missing ts is null (claude) or
+    floored to 1970 (pi). `join` is an optional extra FROM/JOIN clause (the
+    claude tool_result backfill joins a tool_use CTE).
+    """
+    return (
+        "select\n"
+        "  idx.ln as line,\n"
+        "  " + session_id + " as session_id,\n"
+        "  " + project + " as project,\n"
+        "  try_cast(" + ts + " as timestamp) as ts,\n"
+        "  " + role + " as role,\n"
+        "  " + kind + " as kind,\n"
+        "  " + tool_name + " as tool_name,\n"
+        "  " + text + " as text,\n"
+        "  " + event_type + " as event_type,\n"
+        "  ev as raw\n"
+        "from base, " + BLOCK_IDX + join + "\n"
+        "where " + EMIT_WHERE
+    )
+
+
+def _flatten_case(source: str) -> str:
+    """DuckDB CASE mirroring _flatten_text: the block's FTS text.
+
+    When b is null (a scalar-content event, or the null-tail) the text comes from
+    the event's message.content string directly (claude) or is empty (pi: a pi
+    message with no array content yields no row, and a pi session header has no
+    message.content to pull). The scalar case is reached only when the event has
+    no array content, so json_extract_string(ev, '$.message.content') is the right
+    source for claude string content.
+    """
+    bt = "json_extract_string(b, '$.type')"
+    # pi: a non-array message emits no row (parse_line returns []), and a session
+    # header's text is _other_text (type + title + prompt + content). The scalar
+    # branch is reached only for the session header (the only pi event with no
+    # array content that emits a row).
+    if source == "pi":
+        scalar = ("trim(coalesce(json_extract_string(ev, '$.type'), '') "
+                  "|| ' ' || coalesce(json_extract_string(ev, '$.title'), '') "
+                  "|| ' ' || coalesce(json_extract_string(ev, '$.prompt'), '') "
+                  "|| ' ' || coalesce(json_extract_string(ev, '$.content'), ''))")
+    else:
+        scalar = "coalesce(json_extract_string(ev, '$.message.content'), '')"
+    parts = [
+        "case when b is null then " + scalar + " else (",
+        "case " + bt,
+        "  when 'text' then coalesce(json_extract_string(b, '$.text'), '')",
+        "  when 'thinking' then coalesce(json_extract_string(b, '$.thinking'), '')",
+        "  when 'tool_use' then coalesce(json_extract_string(b, '$.name'), '')",
+        "    || ' ' || coalesce(json_extract(b, '$.input'), '')",
+        "  when 'tool_result' then coalesce(json_extract_string(b, '$.content'), '')",
+        "  when 'image' then '[image]'",
+        "  else '' end) end",
+    ]
+    return "\n".join(parts)
+
+
+# column order for the bulk insert; must match _bulk_select's output (minus the
+# leading turn_id/file that the insert supplies).
+_BULK_OUT_COLS = ("line", "session_id", "project", "ts", "role", "kind", "tool_name",
+                  "text", "event_type", "raw")
 
 
 def _row(source, file, line, session_id, project, ts, role, kind,
@@ -207,6 +396,60 @@ def _next_turn_id(con) -> int:
     return int(con.execute("select coalesce(max(turn_id), 0) + 1 from turns").fetchone()[0])
 
 
+def _bulk_insert(con, source: str, path: Path, session_cwd: str | None = None) -> int:
+    """Flatten one whole file in DuckDB and insert the turn rows in a single
+    statement. Returns the number of rows added. Falls back to the per-row Python
+    path if the bulk query fails (e.g. a line read_json_auto can't parse)."""
+    file = str(path)
+    sel = _bulk_select(source)
+    cols = ", ".join(_BULK_OUT_COLS)
+    # Materialize the file's flattened rows into a temp table, then insert them in
+    # one statement, assigning turn_id = max(turn_id)+row_number(). The base CTE
+    # tags each event with its 1-based line number (row_number over the file's
+    # lines, matching parse_line's enumerate(f, 1)); the idx CTE carries it through
+    # the block expansion so `line` is the event's line, not the block index.
+    idx_cte = ("idx as (select ev, i, " + BLOCK + " as b, ln from base, " + BLOCK_IDX + ")")
+    # claude needs the tool_use CTE (for the tool_result name backfill); pi does not.
+    extra_cte = (",\n" + _TU_CTE) if source == "claude-code" else ""
+    create_sql = ("create or replace temporary table _bulk as " +
+                  _BULK_HEAD + ",\n" + idx_cte + extra_cte + "\n"
+                  + sel.replace("from base, " + BLOCK_IDX, "from idx"))
+    # the base CTE binds ?1 = file path; pi also binds ?2 = session_cwd
+    create_params: list = [str(path.resolve())]
+    if source == "pi":
+        create_params.append(session_cwd)
+    try:
+        con.execute(create_sql, create_params)
+        n = con.execute("select count(*) from _bulk").fetchone()[0]
+        if n == 0:
+            con.execute("drop table _bulk")
+            return 0
+        con.execute(
+            "insert into turns (turn_id, source, file, " + cols + ") "
+            "select (select coalesce(max(turn_id),0) from turns) "
+            "+ row_number() over () as turn_id, "
+            f"?, ?, {cols} from _bulk",
+            [source, file])
+        con.execute("drop table _bulk")
+        return int(n)
+    except Exception as e:
+        log.warning("bulk insert failed for %s (%s); falling back to per-row",
+                    file, str(e).splitlines()[0][:80])
+        try:
+            con.execute("drop table _bulk")
+        except Exception:
+            pass
+        # fallback: the proven per-row path
+        rows = [
+            r
+            for lineno, ev in _read_lines(path)
+            for r in parse_line(source, file, lineno, ev, session_cwd=session_cwd)
+        ]
+        if rows:
+            _insert_rows(con, rows, _next_turn_id(con))
+        return len(rows)
+
+
 def _insert_rows(con, rows: list[dict], start_id: int) -> None:
     for i, r in enumerate(rows):
         con.execute(
@@ -259,23 +502,25 @@ def index_file(con, source: str, path: Path) -> int:
         return 0
 
     session_cwd = _pi_header_cwd(path) if source == "pi" else None
-    if d == "append":
-        events = _read_lines(path, after=int(prev["lines"]))
-    else:
+    if d in ("index", "reindex"):
         if d == "reindex":
             con.execute("delete from turns where file = ?", [file])
-        events = _read_lines(path)
-    rows = [
-        r
-        for lineno, ev in events
-        for r in parse_line(source, file, lineno, ev, session_cwd=session_cwd)
-    ]
-    if rows:
-        _insert_rows(con, rows, _next_turn_id(con))
+        # full-file bulk load: one DuckDB round-trip per file
+        n = _bulk_insert(con, source, path, session_cwd=session_cwd)
+    else:  # append: only the new lines, per-row (append is rare and small)
+        events = _read_lines(path, after=int(prev["lines"]))
+        rows = [
+            r
+            for lineno, ev in events
+            for r in parse_line(source, file, lineno, ev, session_cwd=session_cwd)
+        ]
+        n = len(rows)
+        if rows:
+            _insert_rows(con, rows, _next_turn_id(con))
     with path.open() as f:
         lines = sum(1 for _ in f)
     _upsert_file(con, file, source, st.st_mtime, st.st_size, lines)
-    return len(rows)
+    return n
 
 
 def scan_roots(con, roots: dict[str, list], rebuild: bool = False) -> tuple[int, int, int]:

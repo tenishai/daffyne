@@ -75,6 +75,10 @@ def cmd_sql(cfg, args) -> int:
 
 
 def _fts_status(con) -> str:
+    """Report FTS state. The DuckDB in-tree FTS index is rebuilt by `scan` after any
+    changed scan, so post-scan it is consistent with the turns table. We verify it
+    is present and usable; we can't cheaply prove row-level freshness, so we report
+    'on' when the index answers a probe query, else 'off (reason)'."""
     try:
         con.execute("select fts_main_turns.match_bm25(turn_id, 'x') from turns limit 0")
         return "fts: on"
@@ -115,6 +119,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="daffyne")
     p.add_argument("--config", default=None,
                    help="path to config.yaml (default ~/.daffyne/config.yaml)")
+    p.add_argument("--db", default=None,
+                   help="override the database path from config")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     sp = sub.add_parser("scan")
@@ -147,6 +153,9 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     cfg = Config.load(args.config)
+    if args.db:
+        from pathlib import Path
+        cfg.db = Path(args.db).expanduser()
     return args.func(cfg, args)
 
 
