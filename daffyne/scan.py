@@ -304,7 +304,7 @@ def _build_select(session_id, project, role, kind, tool_name, text, event_type, 
         "  " + role + " as role,\n"
         "  " + kind + " as kind,\n"
         "  " + tool_name + " as tool_name,\n"
-        "  " + text + " as text,\n"
+        "  replace(" + text + ", chr(0), chr(65533)) as text,\n"  # NUL -> U+FFFD at ingest
         "  " + event_type + " as event_type,\n"
         "  " + raw_expr + " as raw\n"
         "from idx" + join + "\n"
@@ -374,7 +374,15 @@ def _row(source, file, line, session_id, project, ts, role, kind,
          tool_name, text, event, event_type) -> dict:
     return dict(source=source, file=file, line=line, session_id=session_id,
                 project=project, ts=ts, role=role, kind=kind, tool_name=tool_name,
-                text=text, event_type=event_type, raw=_compact(event))
+                text=_deNUL(text), event_type=event_type, raw=_compact(event))
+
+
+def _deNUL(s: str) -> str:
+    """Replace NUL (U+0000) with the replacement char (U+FFFD). A NUL is not
+    searchable, so recall loses nothing; doing it at ingest in BOTH paths keeps
+    the count gate at strict delta-0 by construction (DuckDB's JSON reader and
+    json.loads treat embedded NULs differently - one drops it, one keeps it)."""
+    return s.replace("\x00", "\ufffd")
 
 
 def parse_line(source: str, file: str, line: int, event: dict,
