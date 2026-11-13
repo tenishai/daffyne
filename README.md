@@ -33,6 +33,7 @@ into techne's recall so a reader gets both.
 - `ACCEPTANCE.md` — what "done" means, in human language, for increment one
 - `handoff/` — the working notes between the architect (Ember) and the builder (Q)
 - `tests/` — the pre-written red test suite that increment one had to satisfy
+- `CONTRIBUTORS.md` — who built this (Q) and how the handoff record reads
 
 ## Performance
 
