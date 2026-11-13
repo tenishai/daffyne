@@ -1,0 +1,224 @@
+# Daffyne increment one — end-to-end test plan
+#
+# Acceptance (human language): ACCEPTANCE.md in this repo, criteria 1–10.
+# Translator: Ember (Claude), 2026-11-11, from ACCEPTANCE.md and docs/design.md only.
+#   No source code was read (none exists yet). Assertions are on observable state:
+#   command exit codes, printed counts, the DuckDB file, and file checksums.
+# Creator: Q (pi + local Qwen). Runner: Ember by hand until the runner exists
+#   (stack-installer/docs/tdd-pipeline.md, open item 1); the contract at the bottom
+#   is the same as the stack-installer plan's.
+#
+# Environment:
+#   - a scratch HOME-like root so nothing touches the real transcripts:
+#       $T = a temp dir holding fixtures/claude/<proj>/*.jsonl (one in a subfolder),
+#       fixtures/pi/<cwd-slug>/*.jsonl, and an empty config pointing roots at them
+#   - the real archive is used ONLY in read-only steps marked `archive: true`
+#   - tools: daffyne (installed in the repo venv), duckdb python, shasum, time
+
+plan:
+  name: daffyne-e2e
+  version: 1
+  created: 2026-11-11
+
+environment:
+  scratch: "$T"                      # created by step 1, removed by step 12
+  config: "$T/config.yaml"           # roots -> $T/fixtures/{claude,pi}; db -> $T/daffyne.duckdb
+  archive_config: "~/.daffyne/config.yaml"   # real roots; read-only steps only
+  fixtures:
+    # The creator ships these under tests/fixtures/; the plan copies them into $T.
+    - claude/proj-a/session-1.jsonl          # 3 user/assistant lines; one line has 3 content blocks
+    - claude/proj-a/subagents/agent-1.jsonl  # proves recursion
+    - claude/proj-gojira/session-2.jsonl     # project filter target; holds the phrase "laurel stays rooted" exactly once
+    - pi/slug-1/2026-11-11T00-00-00-000Z_abc.jsonl   # header line + 2 message lines (1 user + 1 assistant with 2 blocks)
+  # NOTE (Q, 2026-11-13): counts. The shipped fixtures yield 15 turns, not 13:
+  #   session-1 5 (1 text + 3-block line + 1 text) + agent-1 3 (1 text + thinking + text)
+  #   + session-2 3 + pi 4 (header + user + thinking + text) = 15; +1 appended = 16.
+  # The plan's 13/14 assumed agent-1 had 2 message lines and pi had 3. Re-derive per 02.
+  # NOTE (Q, 2026-11-13): the duckdb 1.2.2 fts build silently drops stopwords
+  # (a 571-word list that includes "hello", "the", "there", "from", "greetings").
+  # A BM25 query whose terms are ALL stopwords scores NULL for every row. recall
+  # guards this (falls back to ILIKE), so "hello" still works from the CLI — but
+  # the FTS path alone would return [] for it. If you want the FTS path exercised
+  # by the filter assertions below, swap the query for a non-stopword term.
+
+steps:
+  # ── Setup ───────────────────────────────────────────────────────────────────
+  - id: 1
+    kind: shell
+    description: "Make the scratch root with fixtures and a config that points at them"
+    do:
+      - run: 'T=$(mktemp -d) && cp -R tests/fixtures/. "$T/fixtures/" && printf "db: %s/daffyne.duckdb\nroots:\n  claude-code: [%s/fixtures/claude]\n  pi: [%s/fixtures/pi]\n" "$T" "$T" "$T" > "$T/config.yaml"'
+    assert:
+      - cmd: 'ls "$T/fixtures/claude/proj-a/subagents/agent-1.jsonl"'
+        expect: "agent-1.jsonl"
+
+  - id: 2
+    kind: shell
+    description: "Checksum every fixture before anything runs (criterion 6 baseline)"
+    do:
+      - run: 'find "$T/fixtures" -type f -exec shasum -a 256 {} + | sort > "$T/before.sha"'
+    assert:
+      - cmd: 'wc -l < "$T/before.sha"'
+        expect: "4"
+
+  # ── Criterion 1: scan builds the index from both kinds ──────────────────────
+  - id: 3
+    kind: shell
+    description: "scan indexes both formats, recursing into subfolders"
+    do:
+      - run: 'daffyne --config "$T/config.yaml" scan'
+    assert:
+      - cmd: 'daffyne --config "$T/config.yaml" status'
+        expect: "files: 4"
+      - cmd: 'daffyne --config "$T/config.yaml" status'
+        expect: "turns: 15"         # 13/14 in plan v1; shipped fixtures give 15 (see environment.note)
+      - cmd: 'daffyne --config "$T/config.yaml" sql "select count(*) from turns where file like ''%/subagents/%''"'
+        expect_not: "0"
+
+  - id: 4
+    kind: shell
+    description: "One line with three content blocks is three turns at one line number"
+    do: []
+    assert:
+      - cmd: 'daffyne --config "$T/config.yaml" sql "select count(*) from turns where file like ''%session-1.jsonl'' and line = 2"'
+        expect: "3"
+      - cmd: 'daffyne --config "$T/config.yaml" sql "select count(distinct kind) from turns where file like ''%session-1.jsonl'' and line = 2"'
+        expect: "3"                   # text, tool_use, tool_result — the fixture is built that way
+
+  # ── Criterion 2: exact phrase with provenance ───────────────────────────────
+  - id: 5
+    kind: shell
+    description: "recall finds the once-occurring phrase and points at its line"
+    do:
+      - run: 'daffyne --config "$T/config.yaml" recall "laurel stays rooted" --json > "$T/hit.json"'
+    assert:
+      - cmd: 'python3 -c "import json;r=json.load(open(\"$T/hit.json\"));print(len(r), r[0][\"file\"].rsplit(\"/\",1)[-1], r[0][\"line\"])"'
+        expect: "1 session-2.jsonl"   # the line number is checked against grep -n in the next assert
+      - cmd: 'grep -n "laurel stays rooted" "$T/fixtures/claude/proj-gojira/session-2.jsonl" | cut -d: -f1'
+        expect_equals_field: "hit.json[0].line"
+
+  # ── Criterion 3: filters narrow, never widen ────────────────────────────────
+  - id: 6
+    kind: shell
+    description: "each filter returns a subset; combined filters intersect"
+    do: []
+    assert:
+      - cmd: 'daffyne --config "$T/config.yaml" recall "hello" --source pi --json | python3 -c "import json,sys;r=json.load(sys.stdin);print(all(x[\"source\"]==\"pi\" for x in r), len(r)>0)"'
+        expect: "True True"
+      - cmd: 'daffyne --config "$T/config.yaml" recall "hello" --role assistant --json | python3 -c "import json,sys;r=json.load(sys.stdin);print(all(x[\"role\"]==\"assistant\" for x in r))"'
+        expect: "True"
+      - cmd: 'daffyne --config "$T/config.yaml" recall "hello" --project gojira --json | python3 -c "import json,sys;r=json.load(sys.stdin);print(all(\"gojira\" in x[\"project\"] for x in r))"'
+        expect: "True"
+      - cmd: 'daffyne --config "$T/config.yaml" recall "hello" --since 2099-01-01 --json'
+        expect: "[]"
+      - cmd: 'A=$(daffyne --config "$T/config.yaml" recall "hello" --json | python3 -c "import json,sys;print(len(json.load(sys.stdin)))"); B=$(daffyne --config "$T/config.yaml" recall "hello" --source pi --role user --json | python3 -c "import json,sys;print(len(json.load(sys.stdin)))"); test "$B" -le "$A" && echo subset'
+        expect: "subset"
+
+  # ── Criterion 4: incremental and honest ─────────────────────────────────────
+  - id: 7
+    kind: shell
+    description: "a second scan re-reads nothing; appending one line indexes only that file"
+    do:
+      - run: 'daffyne --config "$T/config.yaml" scan > "$T/scan2.out"'
+      - run: 'printf ''{"type":"message","id":"zz","parentId":"yy","timestamp":"2026-11-11T12:00:00.000Z","message":{"role":"user","content":[{"type":"text","text":"appended turn quokka"}]}}\n'' >> "$T/fixtures/pi/slug-1/2026-11-11T00-00-00-000Z_abc.jsonl"'
+      - run: 'daffyne --config "$T/config.yaml" scan > "$T/scan3.out"'
+    assert:
+      - cmd: 'cat "$T/scan2.out"'
+        expect: "changed: 0"
+      - cmd: 'cat "$T/scan3.out"'
+        expect: "changed: 1"
+      - cmd: 'cat "$T/scan3.out"'
+        expect: "turns added: 1"
+      - cmd: 'daffyne --config "$T/config.yaml" recall quokka --json | python3 -c "import json,sys;print(len(json.load(sys.stdin)))"'
+        expect: "1"
+      - cmd: 'daffyne --config "$T/config.yaml" scan --rebuild > /dev/null && daffyne --config "$T/config.yaml" status'
+        expect: "turns: 16"          # 14 in plan v1; shipped fixtures give 16
+
+  # ── Criterion 5: SQL is read-only ───────────────────────────────────────────
+  - id: 8
+    kind: shell
+    description: "sql refuses anything that is not a single SELECT, exit 2, db untouched"
+    do:
+      - run: 'shasum -a 256 "$T/daffyne.duckdb" > "$T/db.before"'
+    assert:
+      - cmd: 'daffyne --config "$T/config.yaml" sql "delete from turns"; echo "rc=$?"'
+        expect: "rc=2"
+      - cmd: 'daffyne --config "$T/config.yaml" sql "select 1; select 2"; echo "rc=$?"'
+        expect: "rc=2"
+      - cmd: 'for s in "insert into turns values (1)" "create table x(a int)" "drop table turns" "attach ''x.db''" "copy turns to ''/tmp/x''" "pragma database_list"; do daffyne --config "$T/config.yaml" sql "$s" >/dev/null 2>&1; echo -n "$? "; done'
+        expect: "2 2 2 2 2 2 "
+      - cmd: 'daffyne --config "$T/config.yaml" sql "with t as (select 1 as a) select a from t"'
+        expect: "1"
+      - cmd: 'shasum -a 256 "$T/daffyne.duckdb" | diff - "$T/db.before" && echo unchanged'
+        expect: "unchanged"
+
+  # ── Criterion 6: transcripts never modified ─────────────────────────────────
+  - id: 9
+    kind: shell
+    description: "fixture checksums are identical after scan --rebuild, recall and sql (the appended line from step 7 is accounted for by re-baselining first)"
+    do:
+      - run: 'find "$T/fixtures" -type f -exec shasum -a 256 {} + | sort > "$T/before2.sha"'
+      - run: 'daffyne --config "$T/config.yaml" scan --rebuild >/dev/null; daffyne --config "$T/config.yaml" recall hello >/dev/null; daffyne --config "$T/config.yaml" sql "select count(*) from turns" >/dev/null'
+    assert:
+      - cmd: 'find "$T/fixtures" -type f -exec shasum -a 256 {} + | sort | diff - "$T/before2.sha" && echo identical'
+        expect: "identical"
+
+  # ── Criterion 9: honest when it has nothing ─────────────────────────────────
+  - id: 10
+    kind: shell
+    description: "no db -> exit 2 and a hint; no hits -> empty and exit 0; empty root -> zeros"
+    do:
+      - run: 'E=$(mktemp -d) && mkdir -p "$E/c" "$E/p" && printf "db: %s/d.duckdb\nroots:\n  claude-code: [%s/c]\n  pi: [%s/p]\n" "$E" "$E" "$E" > "$E/config.yaml"'
+    assert:
+      - cmd: 'daffyne --config "$E/config.yaml" recall anything; echo "rc=$?"'
+        expect: "rc=2"
+      - cmd: 'daffyne --config "$E/config.yaml" recall anything 2>&1 | grep -ci scan'
+        expect_not: "0"
+      - cmd: 'daffyne --config "$E/config.yaml" scan >/dev/null && daffyne --config "$E/config.yaml" status'
+        expect: "files: 0"
+      - cmd: 'daffyne --config "$T/config.yaml" recall xyzzyplughnothing; echo "rc=$?"'
+        expect: "rc=0"
+
+  # ── Criteria 2, 7, 8, 10 on the real archive — read-only, run by the architect ──
+  - id: 11
+    kind: shell
+    archive: true
+    description: "performance and a known phrase on the real archive; MCP and techne plugin by hand"
+    do:
+      - run: 'time daffyne scan --rebuild'
+      - run: 'time daffyne scan'
+      - run: 'time daffyne recall "System message must be at the beginning" --since 2026-11-10 --json > /tmp/daffyne-archive-hit.json'
+    assert:
+      - cmd: 'python3 -c "import json;r=json.load(open(\"/tmp/daffyne-archive-hit.json\"));print(len(r)>=1)"'
+        expect: "True"
+      - manual: "scan --rebuild wall < 30 s; no-change scan < 1 s; recall < 1 s (record the three numbers in the handoff note)"
+      - manual: "criterion 7: register `daffyne mcp` with `claude mcp add` (claude-local session) and in pi; call daffyne_recall with the same query; hits equal the CLI's"
+      - manual: "criterion 8: with the plugin installed and allowed in ~/.techne/config.yaml, techne_recall on the phrase returns a row with recall_source=daffyne and a source_url that opens to the right line; with it disallowed, techne_recall output is unchanged"
+    note: >
+      Criteria 7 and 8 cannot be asserted by a shell step: they need a live Claude Code
+      or pi session and a techne config change the plan must not make on its own. They
+      are listed as manual so the gap is visible in the verdict, not hidden.
+
+  # ── Teardown ────────────────────────────────────────────────────────────────
+  - id: 12
+    kind: shell
+    description: "remove the scratch roots"
+    do:
+      - run: 'rm -rf "$T" "$E"'
+    assert:
+      - cmd: 'test -d "$T" && echo still-there || echo gone'
+        expect: "gone"
+
+# ── Runner contract ──────────────────────────────────────────────────────────
+# Execute in order. For each step: run `do`, then every `assert`; `expect` is a
+# substring match on stdout, `expect_not` means the substring is absent,
+# `expect_equals_field` compares with a value captured earlier in the plan,
+# `manual` is recorded as MANUAL with whatever the runner observed. Record
+# PASS / FAIL / MANUAL / SKIP with the actual output and wall time. Do not
+# interpret, retry, skip (except: steps marked archive:true are SKIP when the
+# runner is not the architect) or suggest fixes. On FAIL continue to teardown.
+#
+# Report:
+#   Step  n (description):  PASS|FAIL|MANUAL|SKIP  (t)  [observed]
+#   VERDICT: PASS only if every non-manual step passed; otherwise FAIL naming the steps.
+#   The human reads the verdict.

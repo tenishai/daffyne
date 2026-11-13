@@ -1,0 +1,3 @@
+{"type":"user","uuid":"g1","parentUuid":null,"sessionId":"s2","timestamp":"2026-11-11T09:00:00.000Z","cwd":"/Users/dev/src/proj-gojira","gitBranch":"dev","message":{"role":"user","content":"hello from the gojira project"}}
+{"type":"assistant","uuid":"g2","parentUuid":"g1","sessionId":"s2","timestamp":"2026-11-11T09:00:05.000Z","cwd":"/Users/dev/src/proj-gojira","gitBranch":"dev","message":{"role":"assistant","content":"Daphne, the laurel stays rooted when the grove is pruned; hello still works."}}
+{"type":"system","uuid":"g3","parentUuid":"g2","sessionId":"s2","timestamp":"2026-11-11T09:00:06.000Z","cwd":"/Users/dev/src/proj-gojira","gitBranch":"dev","message":{"role":"system","content":"compact boundary"}}

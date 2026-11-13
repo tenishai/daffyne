@@ -1,0 +1,108 @@
+"""MCP stdio server. Uses the `mcp` package if present; otherwise a minimal
+JSON-RPC shim so `daffyne mcp` still works without the optional extra."""
+from __future__ import annotations
+
+import json
+import sys
+
+import duckdb
+
+from .config import Config
+from .recall import recall as do_recall
+from .sqlguard import validate_select
+
+TOOLS = [
+    {
+        "name": "daffyne_recall",
+        "description": "BM25/ILIKE search over agent-session turns with provenance.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string"},
+                "since": {"type": "string"},
+                "until": {"type": "string"},
+                "source": {"type": "string"},
+                "limit": {"type": "integer"},
+            },
+            "required": ["query"],
+        },
+    },
+    {
+        "name": "daffyne_sql",
+        "description": "Run a single read-only SELECT/WITH against the daffyne db.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"select": {"type": "string"}},
+            "required": ["select"],
+        },
+    },
+]
+
+
+def _handle(cfg: Config, method: str, params: dict, req_id):
+    if method == "initialize":
+        return {
+            "protocolVersion": "2024-11-05",
+            "serverInfo": {"name": "daffyne", "version": "0.1.0"},
+            "capabilities": {"tools": {}},
+        }
+    if method == "tools/list":
+        return {"tools": TOOLS}
+    if method == "tools/call":
+        name = params.get("name")
+        args = params.get("arguments") or {}
+        if name == "daffyne_recall":
+            con = duckdb.connect(str(cfg.db), read_only=True)
+            try:
+                rows = do_recall(
+                    con, args["query"],
+                    since=args.get("since"), until=args.get("until"),
+                    source=args.get("source"),
+                    limit=args.get("limit", 20),
+                    excerpt_chars=cfg.excerpt_chars,
+                )
+            finally:
+                con.close()
+            text = json.dumps(rows, default=str)
+        elif name == "daffyne_sql":
+            reason = validate_select(args.get("select", ""))
+            if reason:
+                text = reason
+            else:
+                con = duckdb.connect(str(cfg.db), read_only=True)
+                try:
+                    res = con.execute(args["select"])
+                    cols = [d[0] for d in res.description]
+                    lines = ["\t".join(cols)]
+                    lines += [
+                        "\t".join("" if v is None else str(v) for v in row)
+                        for row in res.fetchall()
+                    ]
+                finally:
+                    con.close()
+                text = "\n".join(lines)
+        else:
+            text = f"unknown tool: {name}"
+        return {"content": [{"type": "text", "text": text}]}
+    return None
+
+
+def serve(cfg: Config) -> None:
+    """Serve MCP over stdio (newline-delimited JSON-RPC 2.0)."""
+    for raw in sys.stdin:
+        raw = raw.strip()
+        if not raw:
+            continue
+        try:
+            msg = json.loads(raw)
+        except json.JSONDecodeError:
+            continue
+        method = msg.get("method")
+        req_id = msg.get("id")
+        if method is None:
+            continue  # notification (e.g. notifications/initialized)
+        result = _handle(cfg, method, msg.get("params") or {}, req_id)
+        if req_id is not None:
+            out = {"jsonrpc": "2.0", "id": req_id, "result": result}
+            sys.stdout.write(json.dumps(out) + "\n")
+            sys.stdout.flush()

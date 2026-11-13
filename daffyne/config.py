@@ -1,0 +1,54 @@
+"""Configuration: ~/.daffyne/config.yaml by default, --config PATH to override."""
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import yaml
+
+DEFAULTS = {
+    "db": "~/.daffyne/daffyne.duckdb",
+    "roots": {
+        "claude-code": ["~/.claude/projects"],
+        "pi": ["~/.pi/agent/sessions"],
+    },
+    "excerpt_chars": 300,
+    "log_level": "info",
+}
+
+
+@dataclass
+class Config:
+    db: Path
+    roots: dict[str, list[Path]] = field(default_factory=dict)
+    excerpt_chars: int = 300
+    log_level: str = "info"
+
+    @classmethod
+    def load(cls, path: str | Path | None = None) -> Config:
+        p = Path(path).expanduser() if path else Path("~/.daffyne/config.yaml").expanduser()
+        data: dict = {}
+        if p.exists():
+            data = yaml.safe_load(p.read_text()) or {}
+        merged = {**DEFAULTS, **data}
+        db = Path(os.path.expanduser(str(merged["db"])))
+        roots = {
+            src: [Path(os.path.expanduser(r)) for r in (rs or [])]
+            for src, rs in (merged.get("roots") or {}).items()
+        }
+        return cls(
+            db=db,
+            roots=roots,
+            excerpt_chars=int(merged.get("excerpt_chars", 300)),
+            log_level=str(merged.get("log_level", "info")),
+        )
+
+    @classmethod
+    def ensure(cls, path: str | Path | None = None) -> Config:
+        """Load, creating the default config file on first use (design: first scan)."""
+        p = Path(path).expanduser() if path else Path("~/.daffyne/config.yaml").expanduser()
+        if not p.exists():
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(yaml.safe_dump(DEFAULTS, sort_keys=False))
+        return cls.load(p)

@@ -1,0 +1,35 @@
+[project]
+name = "daffyne"
+version = "0.1.0"
+description = "A diary, not a handbook: indexes every turn of every agent session and answers questions about them."
+readme = "README.md"
+license = { text = "AGPL-3.0" }
+requires-python = ">=3.12"
+dependencies = [
+    "duckdb==1.2.2",   # pinned: 2.0.0's fts extension is mid-migration and its index functions never activate; see docs/design.md Constraints
+    "pyyaml>=6",
+]
+
+[project.optional-dependencies]
+mcp = ["mcp>=1"]
+dev = ["pytest>=8", "ruff>=0.4,<0.9"]
+
+[project.scripts]
+daffyne = "daffyne.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["daffyne*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W"]  # ruff default scope; BLE001/S110/SIM115 not gates for increment one

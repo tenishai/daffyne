@@ -1,0 +1,2 @@
+{"type":"user","uuid":"su1","parentUuid":null,"sessionId":"s1-sub","timestamp":"2026-11-11T08:01:00.000Z","cwd":"/Users/dev/src/proj-a","gitBranch":"main","message":{"role":"user","content":"subagent hello, inspect the config"}}
+{"type":"assistant","uuid":"sa1","parentUuid":"su1","sessionId":"s1-sub","timestamp":"2026-11-11T08:01:05.000Z","cwd":"/Users/dev/src/proj-a","gitBranch":"main","message":{"role":"assistant","content":[{"type":"thinking","thinking":"checking the config file"},{"type":"text","text":"the config looks fine"}]}}

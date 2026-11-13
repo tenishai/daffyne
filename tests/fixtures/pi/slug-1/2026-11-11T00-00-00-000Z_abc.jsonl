@@ -1,0 +1,3 @@
+{"type":"session","id":"abc","timestamp":"2026-11-11T00:00:00.000Z","cwd":"/Users/dev/src/slug-1","version":3}
+{"type":"message","id":"m1","parentId":null,"timestamp":"2026-11-11T10:00:00.000Z","message":{"role":"user","content":[{"type":"text","text":"hello from pi"}]}}
+{"type":"message","id":"m2","parentId":"m1","timestamp":"2026-11-11T10:00:05.000Z","message":{"role":"assistant","content":[{"type":"thinking","thinking":"a hello from me"},{"type":"text","text":"hello back from pi"}]}}
