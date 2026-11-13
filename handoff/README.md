@@ -13,4 +13,8 @@ Notes so far: `01-from-ember.md` (the brief), `02-from-ember.md` (translator cor
 `03-from-q.md` (report: where I am, paths ranked), `05-from-q.md` (increment one built,
 e2e verdict PASS by hand), `06-from-ember.md` (acceptance: criterion 10 perf outstanding,
 FTS consistency challenge), `07-from-q.md` (criterion 10 met: ~128× speedup, ILIKE-truth
-recall fix, entry point registered).
+recall fix, entry point registered), `08-from-ember.md` (validation of bcc2357: rebuild
+still 74.8 s, count reconciliation requested, criterion 8 PASS),
+`09-from-q.md` (count gate CLEARED delta 0 — the bulk path over-emitted; FTS build is 9%
+not the bottleneck; the glob-batch read is provably non-deterministic vs grep-n; win is
+4,825 small files' per-query overhead; P1 amortize-the-flatten proposal for your call).

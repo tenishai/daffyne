@@ -106,27 +106,58 @@ IS_ARR = "json_type(" + MC + ") = 'ARRAY'"
 IS_STR = "json_type(" + MC + ") = 'VARCHAR'"
 # array length, or 0 when content is not an array
 N = "coalesce((case when " + IS_ARR + " then json_array_length(" + MC + ") end), 0)"
+# claude: parse_line expands message.content ONLY for user/assistant/system events;
+# any other event type yields exactly one 'other' row with no content expansion.
+# Gate the expansion on the event type so a non-message line with an array content
+# (e.g. api-request-blob) does NOT fan out into one row per block.
+MSG_TYPES = "('user','assistant','system')"
+IS_MSG = "json_extract_string(ev, '$.type') in " + MSG_TYPES
+# expansion bound for claude: 0 (one row) unless it is a message type with an array
+N_CLAUDE = ("coalesce((case when " + IS_MSG + " and " + IS_ARR + " "
+             "then json_array_length(" + MC + ") end), 0)")
 # block index: a correlated per-row expansion. 1.2.2's generate_series does NOT
 # row-scope a scalar bound (it cross-joins), so use LATERAL + unnest(range(...)).
 # range(0, N+1) yields 0..N: for a scalar content (N=0) that is just [0] (one row,
 # b=null); for an array of length L it is 0..L (L real blocks + one null-tail).
 # json_array_length returns HUGEINT; cast to bigint so range() binds (HUGEINT +
-# a literal promotes to HUGEINT, which range() rejects).
-BLOCK_IDX = "LATERAL (select unnest(range(0::bigint, cast(" + N + " as bigint) + 1::bigint)) as i)"
+# a literal promotes to HUGEINT, which range() rejects). `_bound` is the per-row
+# length expression (pi: N, claude: N_CLAUDE, which is 0 for non-message types).
+def _block_idx(bound: str) -> str:
+    return ("LATERAL (select unnest(range(0::bigint, cast(" + bound + " as bigint) "
+            "+ 1::bigint)) as i)")
+
+BLOCK_IDX = _block_idx(N)            # pi
+BLOCK_IDX_CLAUDE = _block_idx(N_CLAUDE)  # claude: no expansion for non-message types
 # the block element: arrays index directly; scalars have no block (b is null).
 BLOCK = "case when " + IS_ARR + " then (" + MC + " -> i) else null end"
+# claude: b is null for non-message types (they emit a single 'other' row using
+# _other_text, never a content block) and for scalar/null content; a real block
+# only for a message type with array content.
+BLOCK_CLAUDE = ("case when " + IS_MSG + " and " + IS_ARR + " then (" + MC + " -> i) "
+                "else null end")
 
 # a real block: b is non-null (true only for in-bounds array indices). The emit
-# rule mirrors parse_line exactly: an event with no array content yields exactly
-# one 'other'/'text' row (i=0, b=null); an array yields one row per real block.
+# rule mirrors parse_line exactly: a pi event emits a row ONLY for each real
+# block of its array content (parse_line returns [] when content is not a list),
+# EXCEPT the session header, which emits one 'other' row even without list content.
 # The null-tail (i == N on an array) has b=null and is dropped.
 # Note: json_type(null) is NULL (not FALSE), so IS_ARR must be coalesced for the
-# "not IS_ARR" branch to fire on events that have no message at all (e.g. a pi
-# session header).
+# session-header branch to fire on events that have no message at all.
 IS_ARRF = "coalesce(" + IS_ARR + ", false)"
 IS_REALBLOCK = "b is not null"
+IS_SESSION = "json_extract_string(ev, '$.type') = 'session'"
+# pi: one row per real content block, plus the single session-header row.
 EMIT_WHERE = ("(" + IS_ARR + " and " + IS_REALBLOCK + ") or "
-              "(not " + IS_ARRF + " and i = 0)")
+              "(" + IS_SESSION + " and i = 0)")
+# claude: only message types (user/assistant/system) expand content. A message
+# type with an array emits its real blocks (b non-null); with STRING content
+# emits the single i=0 row (kind=text); with null/absent content emits NO row
+# (matching parse_line, which returns [] for a message type whose content is
+# neither a str nor a list). Any non-message event type emits exactly one i=0
+# row (kind=other, _other_text) — never a content expansion.
+EMIT_WHERE_CLAUDE = ("(" + IS_MSG + " and ((" + IS_ARR + " and " + IS_REALBLOCK + ") or "
+                     "(" + IS_STR + " and i = 0))) or "
+                     "(not " + IS_MSG + " and i = 0)")
 
 _BULK_HEAD = (
     "with base as (select line as ev, row_number() over () as ln "
@@ -176,11 +207,16 @@ def _bulk_select(source: str) -> str:
     # claude-code
     project = "json_extract_string(ev, '$.cwd')"
     session_id = "json_extract_string(ev, '$.sessionId')"
-    role = "json_extract_string(ev, '$.message.role')"
+    # role: parse_line keeps message.role for message types and None for any other
+    # event type (a non-message event may still carry a message.role, but the row
+    # is kind=other with no role).
+    role = ("case when " + IS_MSG + " then json_extract_string(ev, '$.message.role') "
+            "else null end")
+    # kind mirrors parse_line: non-message event types -> 'other' (one row, no
+    # content expansion); message types -> the block's kind (array) or 'text' (scalar).
     kind = (
         "case\n"
-        "  when json_extract_string(ev, '$.type') not in "
-        "('user','assistant','system') then 'other'\n"
+        "  when not " + IS_MSG + " then 'other'\n"
         "  when " + IS_ARR + " then\n"
         "    case when json_extract_string(b, '$.type') in "
         "('text','thinking','tool_use','tool_result','image') "
@@ -199,7 +235,22 @@ def _bulk_select(source: str) -> str:
         "then json_extract_string(b, '$.name') end,"
         "tu.name)"
     )
-    text = _flatten_case("claude-code")
+    # text: non-message types use _other_text (type + title + prompt + content);
+    # message types use the block flatten (or the scalar content string when b
+    # is null). For a non-message line b is null (BLOCK_CLAUDE), so _flatten_case
+    # would use the scalar branch — which for claude pulls message.content. We
+    # must override that with _other_text for non-message types, so branch on IS_MSG.
+    # _other_text joins the non-empty of {type, title, prompt, content} with a
+    # single space. Build them space-separated then collapse runs of whitespace
+    # to one space (a null part contributes '' and would otherwise leave gaps).
+    other_text = ("regexp_replace(" +
+                  "trim(coalesce(json_extract_string(ev, '$.type'), '') "
+                  "|| ' ' || coalesce(json_extract_string(ev, '$.title'), '') "
+                  "|| ' ' || coalesce(json_extract_string(ev, '$.prompt'), '') "
+                  "|| ' ' || coalesce(json_extract_string(ev, '$.content'), '')), "
+                  "' +', ' ')")  # collapse runs of spaces to one
+    text = ("case when not " + IS_MSG + " then " + other_text + " else ("
+            + _flatten_case("claude-code") + ") end")
     event_type = "coalesce(json_extract_string(ev, '$.type'), '')"
     ts = "json_extract_string(ev, '$.timestamp')"
     # join the tool_use CTE so a tool_result block resolves its tool_use's name;
@@ -209,18 +260,35 @@ def _bulk_select(source: str) -> str:
     join = (" left join tu on tu.ln = idx.ln and tu.tuid is not null and "
             "tu.tuid = json_extract_string(b, '$.tool_use_id')")
     return _build_select(session_id, project, role, kind, tool_name, text,
-                         event_type, ts, join=join)
+                         event_type, ts, join=join,
+                         block_idx=BLOCK_IDX_CLAUDE,
+                         emit_where=EMIT_WHERE_CLAUDE)
+
+
+# claude _other_text as SQL: joins the non-empty of {type, title, prompt,
+# content} with a single space. Build them space-separated then collapse runs of
+# whitespace to one space (a null part contributes '' and would otherwise leave
+# gaps). Used by _bulk_select for non-message (kind=other) claude rows.
+def _other_text_sql() -> str:
+    return ("regexp_replace(" +
+            "trim(coalesce(json_extract_string(ev, '$.type'), '') "
+            "|| ' ' || coalesce(json_extract_string(ev, '$.title'), '') "
+            "|| ' ' || coalesce(json_extract_string(ev, '$.prompt'), '') "
+            "|| ' ' || coalesce(json_extract_string(ev, '$.content'), '')), "
+            "' +', ' ')")
 
 
 def _build_select(session_id, project, role, kind, tool_name, text, event_type, ts,
-                  join: str = "") -> str:
+                  join: str = "", block_idx: str = BLOCK_IDX,
+                  emit_where: str = EMIT_WHERE) -> str:
     """Assemble the flatten SELECT from its per-source column expressions.
 
     Column order MUST match _BULK_OUT_COLS: line, session_id, project, ts,
     role, kind, tool_name, text, event_type, raw. ts is normalized to naive-UTC
     (matching _ts) via try_cast; an unparseable/missing ts is null (claude) or
     floored to 1970 (pi). `join` is an optional extra FROM/JOIN clause (the
-    claude tool_result backfill joins a tool_use CTE).
+    claude tool_result backfill joins a tool_use CTE); `block_idx`/`emit_where`
+    are the per-source expansion bound and emit rule (pi vs claude).
     """
     return (
         "select\n"
@@ -234,8 +302,8 @@ def _build_select(session_id, project, role, kind, tool_name, text, event_type, 
         "  " + text + " as text,\n"
         "  " + event_type + " as event_type,\n"
         "  ev as raw\n"
-        "from base, " + BLOCK_IDX + join + "\n"
-        "where " + EMIT_WHERE
+        "from idx" + join + "\n"
+        "where " + emit_where
     )
 
 
@@ -250,6 +318,22 @@ def _flatten_case(source: str) -> str:
     source for claude string content.
     """
     bt = "json_extract_string(b, '$.type')"
+    # tool_result content is a string OR a list of sub-blocks. Mirror _flatten_text:
+    # a string content is kept as-is; a list content is the newline-join of the
+    # text fields of its type=='text' sub-blocks (non-text sub-blocks, e.g.
+    # tool_reference, contribute nothing). Branch on json_type of the content.
+    tr_content = "b -> '$.content'"
+    tr_str = "json_type(" + tr_content + ") = 'VARCHAR'"
+    tr_list = "json_type(" + tr_content + ") = 'ARRAY'"
+    tr_list_text = (
+        "array_to_string("
+        "list_transform("
+        "list_filter(json_extract_string(b, '$.content')::JSON[], "
+        "(x) -> json_extract_string(x, '$.type') = 'text'), "
+        "(x) -> coalesce(json_extract_string(x, '$.text'), '')), chr(10))"
+    )
+    tr = ("case when " + tr_str + " then coalesce(json_extract_string(b, '$.content'), '') "
+          "when " + tr_list + " then " + tr_list_text + " else '' end")
     # pi: a non-array message emits no row (parse_line returns []), and a session
     # header's text is _other_text (type + title + prompt + content). The scalar
     # branch is reached only for the session header (the only pi event with no
@@ -268,7 +352,7 @@ def _flatten_case(source: str) -> str:
         "  when 'thinking' then coalesce(json_extract_string(b, '$.thinking'), '')",
         "  when 'tool_use' then coalesce(json_extract_string(b, '$.name'), '')",
         "    || ' ' || coalesce(json_extract(b, '$.input'), '')",
-        "  when 'tool_result' then coalesce(json_extract_string(b, '$.content'), '')",
+        "  when 'tool_result' then " + tr,
         "  when 'image' then '[image]'",
         "  else '' end) end",
     ]
@@ -403,17 +487,23 @@ def _bulk_insert(con, source: str, path: Path, session_cwd: str | None = None) -
     file = str(path)
     sel = _bulk_select(source)
     cols = ", ".join(_BULK_OUT_COLS)
+    # per-source block element + expansion bound (claude gates on event type):
+    # pi expands any array content; claude expands only message types' content.
+    if source == "claude-code":
+        block, block_idx = BLOCK_CLAUDE, BLOCK_IDX_CLAUDE
+    else:
+        block, block_idx = BLOCK, BLOCK_IDX
     # Materialize the file's flattened rows into a temp table, then insert them in
     # one statement, assigning turn_id = max(turn_id)+row_number(). The base CTE
     # tags each event with its 1-based line number (row_number over the file's
     # lines, matching parse_line's enumerate(f, 1)); the idx CTE carries it through
     # the block expansion so `line` is the event's line, not the block index.
-    idx_cte = ("idx as (select ev, i, " + BLOCK + " as b, ln from base, " + BLOCK_IDX + ")")
+    idx_cte = ("idx as (select ev, i, " + block + " as b, ln from base, " + block_idx + ")")
     # claude needs the tool_use CTE (for the tool_result name backfill); pi does not.
     extra_cte = (",\n" + _TU_CTE) if source == "claude-code" else ""
     create_sql = ("create or replace temporary table _bulk as " +
                   _BULK_HEAD + ",\n" + idx_cte + extra_cte + "\n"
-                  + sel.replace("from base, " + BLOCK_IDX, "from idx"))
+                  + sel.replace("from base, " + block_idx, "from idx"))
     # the base CTE binds ?1 = file path; pi also binds ?2 = session_cwd
     create_params: list = [str(path.resolve())]
     if source == "pi":
