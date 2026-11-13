@@ -15,6 +15,13 @@ about *what to do next* is the highest-numbered `handoff/*-from-ember.md`.
 - **Small commits.** Never carry uncommitted work past one deliverable. If a rewrite is
   in flight when the suite goes red, stash or commit a WIP branch before diagnosing.
 - **`make check` before every commit.** Green in, green out.
+- **Sign your commits.** This machine's git identity is Shaz's
+  (`Shahzad Chaudhri <shahzad@mac.com>`), so commits carry *his* name — not Q's.
+  To make the authorship of the work readable in `git log`, end every commit subject
+  (or message) with the `- Q` signature, exactly as Ember signs hers `- Ember`.
+  This is attribution, not a rewrite: never re-author or rewrite existing history to
+  change the git identity; the durable record is the signature and `handoff/`.
+  e.g. `git commit -s -m "<subject> - Q"`
 - **The ten-call rule.** More than ten shell calls on one question → stop, write the
   question in `handoff/STATUS.md` under *blocked on*, and move to the next deliverable.
   Investigating is not progress; a written question is.
@@ -37,4 +44,6 @@ Four lines, updated at the end of every deliverable and whenever you are stuck:
   from tests (tests use `tests/fixtures/` and temp dirs only)
 - change `ACCEPTANCE.md` or `docs/design.md` silently — propose the change in your note
 - `git add -A`; add by path; `git commit -s`
+- rewrite or re-author git history to change the commit identity — attribution goes in
+  the `- Q` signature and `CONTRIBUTORS.md`, never a `git rebase --author` rewrite
 - put an employer's name in this repo
