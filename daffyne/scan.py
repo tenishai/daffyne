@@ -203,7 +203,9 @@ def _bulk_select(source: str) -> str:
         text = _flatten_case("pi")
         event_type = "coalesce(json_extract_string(ev, '$.type'), '')"
         ts = "json_extract_string(ev, '$.timestamp')"
-        return _build_select(session_id, project, role, kind, tool_name, text, event_type, ts)
+        return _build_select(session_id, project, role, kind, tool_name, text,
+                             event_type, ts)
+
     # claude-code
     project = "json_extract_string(ev, '$.cwd')"
     session_id = "json_extract_string(ev, '$.sessionId')"
@@ -280,7 +282,7 @@ def _other_text_sql() -> str:
 
 def _build_select(session_id, project, role, kind, tool_name, text, event_type, ts,
                   join: str = "", block_idx: str = BLOCK_IDX,
-                  emit_where: str = EMIT_WHERE) -> str:
+                  emit_where: str = EMIT_WHERE, raw_expr: str = "ev") -> str:
     """Assemble the flatten SELECT from its per-source column expressions.
 
     Column order MUST match _BULK_OUT_COLS: line, session_id, project, ts,
@@ -288,7 +290,10 @@ def _build_select(session_id, project, role, kind, tool_name, text, event_type, 
     (matching _ts) via try_cast; an unparseable/missing ts is null (claude) or
     floored to 1970 (pi). `join` is an optional extra FROM/JOIN clause (the
     claude tool_result backfill joins a tool_use CTE); `block_idx`/`emit_where`
-    are the per-source expansion bound and emit rule (pi vs claude).
+    are the per-source expansion bound and emit rule (pi vs claude). `raw_expr`
+    is the expression backing the `raw` column (default the parsed `ev`; the
+    staged batch path passes the verbatim `rawline` so `raw` is the original
+    bytes, not a re-serialization).
     """
     return (
         "select\n"
@@ -301,7 +306,7 @@ def _build_select(session_id, project, role, kind, tool_name, text, event_type, 
         "  " + tool_name + " as tool_name,\n"
         "  " + text + " as text,\n"
         "  " + event_type + " as event_type,\n"
-        "  ev as raw\n"
+        "  " + raw_expr + " as raw\n"
         "from idx" + join + "\n"
         "where " + emit_where
     )
@@ -443,6 +448,95 @@ def _now() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S")
 
 
+def _stage_raw(con, files: list[Path]) -> int:
+    """Stage each file's VERBATIM lines into a shared temp table _raw(file, ln,
+    rawline). read_json_auto/read_json normalize JSON escape case (DuckDB writes
+    \u001B; the file and json.dumps write \u001b), so the `raw` column cannot be
+    produced by DuckDB's JSON reader — it is assigned from the file's own bytes
+    (Python read), which byte-match parse_line's _compact output. This is the only
+    per-file Python work in the bulk path (a plain text read, no per-row parse);
+    it is cheap (O(total lines) string copies) and keeps the bulk flatten in DuckDB.
+    Returns the number of files staged."""
+    con.execute("create or replace temporary table _raw (file varchar, ln bigint, rawline varchar)")
+    staged = 0
+    for f in files:
+        fr = str(f.resolve())
+        try:
+            with f.open() as fh:
+                rows = [(fr, i, ln.strip()) for i, ln in enumerate(fh, start=1) if ln.strip()]
+            if rows:
+                con.executemany("insert into _raw values (?,?,?)", rows)
+                staged += 1
+        except Exception as e:
+            log.warning("raw stage failed for %s (%s)", fr, str(e).splitlines()[0][:80])
+    return staged
+
+
+def _fix_raw(con, files: list[Path]) -> None:
+    """Overwrite turns.raw with the verbatim file line for the lines that actually
+    DIVERGE between DuckDB's JSON reader and the file's own bytes. read_json_auto /
+    read_json re-serialize the line, uppercasing hex \\uXXXX escapes (the file and
+    json.dumps use lowercase) and dropping NUL bytes; every OTHER line is already
+    byte-identical, so we only re-stage lines containing a literal backslash-u
+    escape (a tiny fraction - ~0.2% of real lines) and fix just those. A turn row's
+    raw is its event line's verbatim text; rows from the same line all get the same
+    raw. The (file, line) == (file, ln) join scopes the update to the staged lines.
+    """
+    if not files:
+        return
+    con.execute("create or replace temporary table _raw (file varchar, ln bigint, rawline varchar)")
+    staged = 0
+    for f in files:
+        fr = str(f.resolve())
+        try:
+            with f.open() as fh:
+                # only the divergent lines (those with a literal backslash-u escape)
+                rows = [(fr, i, ln.strip()) for i, ln in enumerate(fh, start=1)
+                        if ln.strip() and "\\u" in ln]
+            if rows:
+                con.executemany("insert into _raw values (?,?,?)", rows)
+                staged += len(rows)
+        except Exception:
+            pass
+    if staged:
+        con.execute(
+            "update turns set raw = r.rawline "
+            "from _raw r where turns.file = r.file and turns.line = r.ln")
+    con.execute("drop table _raw")
+
+
+def _fix_nul_text(con, source: str, files: list[Path]) -> None:
+    """Repair turns.text (and raw) for lines whose verbatim text contains a NUL
+    escape (\\u0000). read_json/read_json_auto DROP NUL bytes when decoding JSON,
+    so the DuckDB-flattened `text` for such lines is missing the NULs that
+    json.loads (and parse_line) preserve. Only the handful of affected lines are
+    re-derived in Python (parse_line) and matched back by (file, line, kind).
+    This is the one case where the bulk `text` is not byte-identical to
+    parse_line; it is rare (terminal NUL bytes in pasted output)."""
+    for f in files:
+        fr = str(f.resolve())
+        try:
+            with f.open() as fh:
+                nul_lns = [i for i, ln in enumerate(fh, start=1)
+                           if ln.strip() and "\\u0000" in ln]
+        except Exception:
+            continue
+        if not nul_lns:
+            continue
+        cwd = _pi_header_cwd(f) if source == "pi" else None
+        # re-derive the Python rows for the NUL lines (keyed by line)
+        fix = {}   # (line, kind) -> (text, raw)
+        for lineno, ev in _read_lines(f):
+            if lineno not in nul_lns:
+                continue
+            for r in parse_line(source, fr, lineno, ev, session_cwd=cwd):
+                fix[(lineno, r["kind"])] = (r["text"], r["raw"])
+        for (ln, kind), (text, raw) in fix.items():
+            con.execute(
+                "update turns set text=?, raw=? where file=? and line=? and kind=?",
+                [text, raw, fr, ln, kind])
+
+
 def _pi_header_cwd(path: Path) -> str | None:
     try:
         with path.open() as f:
@@ -521,6 +615,8 @@ def _bulk_insert(con, source: str, path: Path, session_cwd: str | None = None) -
             f"?, ?, {cols} from _bulk",
             [source, file])
         con.execute("drop table _bulk")
+        _fix_raw(con, [path])
+        _fix_nul_text(con, source, [path])
         return int(n)
     except Exception as e:
         log.warning("bulk insert failed for %s (%s); falling back to per-row",
@@ -538,6 +634,149 @@ def _bulk_insert(con, source: str, path: Path, session_cwd: str | None = None) -
         if rows:
             _insert_rows(con, rows, _next_turn_id(con))
         return len(rows)
+
+
+def _bulk_insert_staged(con, source: str, files: list[Path],
+                        session_cwd_map: dict[str, str | None] | None = None) -> dict[str, int]:
+    """Flatten a BATCH of files in one pass: read each file with the cheap, order-safe
+    single-file read_json_auto (line numbers assigned per file via row_number() over (),
+    proven deterministic), stage (file, ln, ev) rows, then run ONE flatten query over
+    the whole staging table. This amortizes the expensive per-file flatten (the 3.5 ms
+    query round-trip) across the batch — the per-file READ is still order-safe (no
+    multi-file glob / partition window, which is non-deterministic; see docs/design.md).
+
+    Returns {file: rows_added} (for indexed_files bookkeeping). Falls back to the
+    per-file _bulk_insert for any file whose staging/flatten fails, so a single bad
+    line cannot drop a whole batch.
+
+    The flatten SQL is the same column expressions as _bulk_insert (recon-verified
+    against parse_line); only the base differs — it is the staging table (which
+    carries file + ln per row) instead of one read_json_auto(?1), and the tool_use
+    backfill CTE is keyed by (file, ln) so it stays file-local across the batch.
+    """
+    if not files:
+        return {}
+    session_cwd_map = session_cwd_map or {}
+    cols = ", ".join(_BULK_OUT_COLS)
+    if source == "claude-code":
+        block, block_idx = BLOCK_CLAUDE, BLOCK_IDX_CLAUDE
+    else:
+        block, block_idx = BLOCK, BLOCK_IDX
+
+    # 1) stage every file's ordered (file, ln, raw line) rows into a temp table. ev
+    # is the line parsed to JSON (the flatten arrows on it); rawline is the verbatim
+    # line (the `raw` column must be the original bytes, not a re-serialization, so
+    # we keep it as a separate varchar rather than round-tripping ev through JSON).
+    con.execute("create or replace temporary table _stage "
+                "(file varchar, ln bigint, rawline varchar, ev json)")
+    stage_ok: list[Path] = []
+    stage_sql = ("insert into _stage select $1, row_number() over (), line, line "
+                 "from read_json_auto($2, " + JSONL_OPTS + ")")
+    for f in files:
+        fr = str(f.resolve())
+        try:
+            con.execute(stage_sql, [fr, fr])
+            stage_ok.append(f)
+        except Exception as e:
+            log.warning("stage failed for %s (%s); per-file fallback", fr,
+                        str(e).splitlines()[0][:80])
+    if not stage_ok:
+        con.execute("drop table _stage")
+        return {}
+
+    # 2) ONE flatten over the staged rows. base = the staging table (carries file,
+    # ln, ev). idx carries file/ln through the block expansion. For claude the
+    # tool_use backfill CTE is keyed by (file, ln) so it never crosses files.
+    base_cte = "base as (select file, ln, rawline, ev from _stage)"
+    idx_cte = ("idx as (select file, ln, rawline, ev, i, " + block + " as b from base, "
+               + block_idx + ")")
+    if source == "claude-code":
+        tu_cte = (",\ntu as (select file, ln, "
+                  "json_extract_string(b, '$.id') as tuid, "
+                  "json_extract_string(b, '$.name') as name "
+                  "from idx where json_extract_string(b, '$.type') = 'tool_use')")
+        tu_join = (" left join tu on tu.file = idx.file and tu.ln = idx.ln "
+                   "and tu.tuid is not null and tu.tuid = json_extract_string(b, '$.tool_use_id')")
+    else:
+        tu_cte = ""
+        tu_join = ""
+    # reuse the per-source select (same column expressions as _bulk_insert), but on a
+    # multi-file base: file comes from idx.file, and the pi header-cwd (?2) is derived
+    # per file from its session row via a CTE (a batch spans many files).
+    if source == "pi":
+        cwd_cte = (",\npi_cwd as (select file, json_extract_string(ev, '$.cwd') as cwd "
+                   "from base where json_extract_string(ev, '$.type') = 'session')")
+        project_expr = "coalesce(pi_cwd.cwd, '')"
+        extra_join = " left join pi_cwd on pi_cwd.file = idx.file"
+    else:
+        cwd_cte = ""
+        project_expr = "json_extract_string(ev, '$.cwd')"
+        extra_join = ""
+    sel = _build_select(
+        "json_extract_string(ev, '$.sessionId')" if source == "claude-code"
+        else "json_extract_string(ev, '$.id')",
+        project_expr,
+        ("case when " + IS_MSG + " then json_extract_string(ev, '$.message.role') else null end"
+         if source == "claude-code" else "json_extract_string(ev, '$.message.role')"),
+        ("case\n  when not " + IS_MSG + " then 'other'\n  when " + IS_ARR + " then\n"
+         "    case when json_extract_string(b, '$.type') in "
+         "('text','thinking','tool_use','tool_result','image') "
+         "then json_extract_string(b, '$.type')\n"
+         "         else 'other' end\n  else 'text' end" if source == "claude-code"
+         else ("case when " + IS_ARR + " then coalesce(json_extract_string(b, '$.type'), 'other') "
+               "else 'other' end")),
+        ("coalesce(case when json_extract_string(b, '$.type') = 'tool_use' "
+         "then json_extract_string(b, '$.name') end, tu.name)"
+         if source == "claude-code"
+         else ("case when json_extract_string(b, '$.type') = 'tool_use' "
+               "then json_extract_string(b, '$.name') end")),
+        ("case when not " + IS_MSG + " then " + _other_text_sql() + " else ("
+         + _flatten_case('claude-code') + ") end"
+         if source == "claude-code" else _flatten_case('pi')),
+        "coalesce(json_extract_string(ev, '$.type'), '')",
+        ("json_extract_string(ev, '$.timestamp')"),
+        join=tu_join + extra_join,
+        block_idx=block_idx,
+        emit_where=(EMIT_WHERE_CLAUDE if source == "claude-code" else EMIT_WHERE),
+        raw_expr="idx.rawline")
+    # The select (from _build_select) projects `idx.ln as line` first, then the 8
+    # columns. We need a `file` column as well, so inject `idx.file as file` as the
+    # first projected column; the rest is unchanged.
+    create_sql = ("create or replace temporary table _bulk as with " + base_cte + ",\n"
+                  + idx_cte + tu_cte + cwd_cte + "\n"
+                  + sel.replace("select\n  idx.ln as line,",
+                               "select\n  idx.file as file,\n  idx.ln as line,", 1))
+    try:
+        con.execute(create_sql)
+        # per-file counts (file column = the staged file)
+        counts = {fr: 0 for fr in (str(f.resolve()) for f in stage_ok)}
+        for fr, c in con.execute("select file, count(*) from _bulk group by 1").fetchall():
+            if fr in counts:
+                counts[fr] = int(c)
+        n = con.execute("select count(*) from _bulk").fetchone()[0]
+        if n > 0:
+            con.execute(
+                "insert into turns (turn_id, source, file, " + cols + ") "
+                "select (select coalesce(max(turn_id),0) from turns) "
+                "+ row_number() over () as turn_id, ?, file, " + cols + " from _bulk",
+                [source])
+        con.execute("drop table _bulk")
+        _fix_raw(con, stage_ok)
+        _fix_nul_text(con, source, stage_ok)
+    except Exception as e:
+        log.warning("staged flatten failed for %d files (%s); per-file fallback",
+                    len(stage_ok), str(e).splitlines()[0][:80])
+        try:
+            con.execute("drop table _bulk")
+        except Exception:
+            pass
+        counts = {}
+        for f in stage_ok:
+            cwd = session_cwd_map.get(str(f.resolve()),
+                                      _pi_header_cwd(f) if source == "pi" else None)
+            counts[str(f.resolve())] = _bulk_insert(con, source, f, session_cwd=cwd)
+    con.execute("drop table _stage")
+    return counts
 
 
 def _insert_rows(con, rows: list[dict], start_id: int) -> None:
@@ -581,7 +820,7 @@ def decide(st: os.stat_result, prev: dict | None) -> str:
 def index_file(con, source: str, path: Path) -> int:
     """Index one transcript per the incremental rules. Returns rows added."""
     st = path.stat()
-    file = str(path)
+    file = str(path.resolve())
     row = con.execute(
         "select file, source, mtime, size, lines from indexed_files where file = ?", [file]
     ).fetchone()
@@ -613,13 +852,25 @@ def index_file(con, source: str, path: Path) -> int:
     return n
 
 
-def scan_roots(con, roots: dict[str, list], rebuild: bool = False) -> tuple[int, int, int]:
-    """Scan all configured roots. Returns (files_seen, files_changed, turns_added)."""
+def scan_roots(con, roots: dict[str, list], rebuild: bool = False,
+               batch: int = 256) -> tuple[int, int, int]:
+    """Scan all configured roots. Returns (files_seen, files_changed, turns_added).
+
+    Changed files are split by decision:
+    - 'index'/'reindex' (new or shrunk/changed) -> indexed in per-source BATCHES via
+      _bulk_insert_staged (read per-file for line order, then ONE flatten over the
+      batch; falls back to per-file _bulk_insert if a batch's flatten errors).
+    - 'append' (size grew, line cursor intact) -> indexed per-file via index_file so
+      only the new tail lines are added (the staged path re-reads the whole file and
+      would double-count). Appends are rare and small, so per-file is fine.
+    Rebuild clears the index first (everything is then 'index' -> batched)."""
     if rebuild:
         con.execute("delete from turns")
         con.execute("delete from indexed_files")
     seen = changed = added = 0
     for source, root_list in (roots or {}).items():
+        full: list[Path] = []     # index/reindex -> staged batch
+        appends: list[Path] = []   # append -> per-file index_file
         for root in root_list:
             root = Path(root)
             if not root.exists():
@@ -631,13 +882,30 @@ def scan_roots(con, roots: dict[str, list], rebuild: bool = False) -> tuple[int,
                 st = path.stat()
                 row = con.execute(
                     "select file, source, mtime, size, lines from indexed_files where file = ?",
-                    [str(path)],
+                    [str(path.resolve())],
                 ).fetchone()
                 prev = dict(zip(("file", "source", "mtime", "size", "lines"), row)) if row else None
-                if decide(st, prev) == "skip":
+                d = decide(st, prev)
+                if d == "skip":
                     continue
                 changed += 1
-                added += index_file(con, source, path)
+                (appends if d == "append" else full).append(path)
+        # full (re)indexes: per-source staged batches, recon-correct
+        if full:
+            pmap = {str(p.resolve()): p for p in full}
+            for i in range(0, len(full), batch):
+                chunk = full[i:i + batch]
+                counts = _bulk_insert_staged(con, source, chunk)
+                for fr, c in counts.items():
+                    p = pmap[fr]
+                    stt = p.stat()
+                    with p.open() as f:
+                        lines = sum(1 for _ in f)
+                    _upsert_file(con, fr, source, stt.st_mtime, stt.st_size, lines)
+                    added += c
+        # appends: per-file, only the new tail lines
+        for p in appends:
+            added += index_file(con, source, p)
     return seen, changed, added
 
 
