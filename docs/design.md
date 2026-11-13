@@ -55,7 +55,18 @@ incremental; rebuilding over ~100k rows is seconds). Ranking: BM25 from the exte
 **Incremental scan**: a file is re-read only when its `(mtime, size)` differs from
 `indexed_files`; a grown file (same path, larger size, same leading bytes assumed)
 has its rows beyond the old `lines` appended; a shrunk or rewritten file is re-indexed
-whole. `--rebuild` drops everything and starts over.
+whole. `--rebuild` drops everything and starts over. Appends are indexed per file
+(tail-only); full (re)indexes are batched: read each file with the cheap, order-safe
+single-file `read_json_auto` (line numbers assigned per file via `row_number() over ()`),
+stage the `(file, ln, rawline, ev)` rows, then flatten a batch in one query.
+
+**Why not a multi-file glob read**: the obvious batch optimization —
+`read_json(glob, filename=true)` with `row_number() over (partition by filename)` —
+is **non-deterministic**. Measured on 300 real files, 221 came back with lines out of
+order, so line numbers would be misassigned silently. The per-file read is the only
+method proven to preserve within-file order; it is kept, and only the (expensive)
+flatten is amortized across a batch. This is the difference between P1 (staged batch,
+~34 s rebuild) and the rejected glob batch (~0 s but wrong line numbers).
 
 ## Commands (`daffyne`)
 
