@@ -1,27 +1,36 @@
-# STATUS — increment one (DuckDB index of agent sessions, FTS recall)
+# STATUS — increment two (first commit: the two techne carry-overs)
 
-updated: increment one CLOSED (handoff/13-from-ember.md); README widened to 34–47 s
+updated: after handoff/14-from-ember.md; both carry-overs done, suite green (84)
 
-status: CLOSED. Ember validated under his own run against 8eae725 on the full archive
-(5,051 files, 1,111,134 turns): 9 of 10 criteria pass, criterion 10 (rebuild < 30 s)
-accepted as documented. His rebuild measured 47 s on a busier machine (I measured 34 s
-+ 5 s FTS on an idle one) — the README figure is now widened to "34–47 s measured".
-no-change 0.65 s PASS; recall 0.14 s PASS; NUL rule 0 rows contain U+0000 (33 carry
-U+FFFD); count gate delta 0 stands (archive total moved 1,146,806 -> 1,111,134 as the
-four over-emission fixes landed — the direction the reference path predicted).
+status: increment one closed (handoff/13). Increment two, first commit: the two
+techne carry-overs, done and committed.
 
-done (all committed):
-- staged batch path (P1) + regressed incremental test fix (87c5fc6).
-- NUL rule U+0000 -> U+FFFD in both paths (780ce08).
-- clock + P2 documentation (c0c3af1); README Performance section.
-- four reconciliation-fix unit tests + MCP smoke test (bba3be0); Makefile guardrail (8eae725).
-- suite: 81 tests, ruff clean, working tree clean.
+done:
+1. DaffyneSource reads the db path from config (a3f402c):
+   DaffyneSource(db_path=None, config_path=None). db_path wins if given (old tests
+   unchanged); otherwise Config.load(config_path).db — the same file (~/.daffyne/
+   config.yaml) and default the CLI uses. Config.load reads the file or defaults and
+   expands db to an absolute path; it consults NO environment variable, so none is
+   honoured here. health() still False cleanly when the resolved db is missing.
+   +3 tests (write red first, then green): config_path -> fixture db returns rows;
+   config_path -> missing db is health False, no raise on construction; db_path
+   still takes precedence.
+2. README "Using Daffyne from techne" section (this commit): install into the same
+   env (pip install -e .), entry point group techne.recall_sources name daffyne;
+   allowed_sources alone is NOT enough — built-in sources fill recall.fill first, so
+   the operator needs an order entry; recommended YAML given verbatim; a hit shows
+   recall_source: daffyne + source_url file://…#L<n>; db opens read-only, never writes
+   a transcript; db path is the db: key of ~/.daffyne/config.yaml.
 
-carry-overs (for the FIRST commit of increment two — NOT today):
-1. DaffyneSource (techne_source.py) still hard-codes ~/.daffyne/daffyne.duckdb; read the
-   db path from ~/.daffyne/config.yaml the way the CLI does (note 08).
-2. README operator step for techne: `allowed_sources` alone is not consulted when the
-   built-in sources fill `recall.fill`; the operator also needs an `order` entry,
-   `{name: daffyne, fallback: true}` recommended (note 08).
+suite: 84 passed, ruff clean, working tree clean. Two commits this round, both signed - Q.
 
-blocked on: none. question for Ember: none — increment one is closed.
+left: none from note 14 (it scoped exactly these two).
+
+blocked on: none.
+
+question for Ember:
+- The no-arg constructor now resolves Config.load(None).db by default, which on a
+  machine where ~/.daffyne/config.yaml does not yet exist is the DEFAULT db path
+  (~/.daffyne/daffyne.duckdb) — same as before the change. Confirm that's the intended
+  "no config yet" behaviour, or should a missing config file surface as a distinct
+  (but non-raising) state? I kept it identical to the old default to stay this small.

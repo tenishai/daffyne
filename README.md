@@ -54,3 +54,32 @@ to 34–47 s (a ~2x speedup; the spread is machine load, measured 34 s on an idl
 machine and 47 s on a busier one) but did not reach the < 30 s bar. Per the acceptance
 agreement, **criterion 10 is accepted as documented**: the measured rebuild time is
 this section, and the no-change / recall / status latencies all clear their bars.
+
+## Using Daffyne from techne
+
+Daffyne plugs into techne's recall as a source, so a reader gets both the curated
+layer and the full transcript. To use it:
+
+1. **Install into the same environment as techne.** `pip install -e .` from this
+   checkout is enough — it registers the entry point under the `techne.recall_sources`
+   group with the name `daffyne`. Daffyne's database is opened **read-only** and never
+   writes a transcript.
+
+2. **Configure techne's recall.** `allowed_sources: [daffyne]` **alone is not
+   enough**: techne's built-in sources fill `recall.fill` first, so Daffyne would never
+   be consulted. The operator also needs an `order` entry. Recommended:
+
+   ```yaml
+   recall:
+     allowed_sources: [daffyne]
+     order:
+       - {name: daffyne, fallback: true}
+     fill: 10
+   ```
+
+3. **What a hit looks like.** A Daffyne result carries `recall_source: daffyne` and a
+   `source_url` of the form `file://<transcript>#L<line>` — a deep link to the exact
+   line of the original transcript, which is never modified.
+
+The db path Daffyne reads is the `db:` key of `~/.daffyne/config.yaml` (the same file
+the CLI uses), so point it at a built index with `daffyne scan` first.
