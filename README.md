@@ -65,17 +65,24 @@ layer and the full transcript. To use it:
    group with the name `daffyne`. Daffyne's database is opened **read-only** and never
    writes a transcript.
 
-2. **Configure techne's recall.** `allowed_sources: [daffyne]` **alone is not
-   enough**: techne's built-in sources fill `recall.fill` first, so Daffyne would never
-   be consulted. The operator also needs an `order` entry. Recommended:
+2. **Allow Daffyne as a recall source.** The one-line setting that gives both layers —
+   techne's own ladder (memory, archivists, librarian) and then every allowed plugged-in
+   source — is what most operators want:
 
    ```yaml
    recall:
      allowed_sources: [daffyne]
-     order:
-       - {name: daffyne, fallback: true}
-     fill: 10
    ```
+
+   With no `order` set, techne searches its built-in ladder and then Daffyne; Daffyne
+   contributes up to `recall.source_limit` rows (default 5).
+
+   `recall.order`, when set, **replaces** the ladder: only the sources it names are
+   searched. Two uses worth knowing:
+   - consult the transcript only when memory is thin:
+     `order: [{name: memory}, {name: librarian}, {name: daffyne, fallback: true}]`
+   - Daffyne alone (handy for checking the plugin is wired):
+     `order: [{name: daffyne}]`
 
 3. **What a hit looks like.** A Daffyne result carries `recall_source: daffyne` and a
    `source_url` of the form `file://<transcript>#L<line>` — a deep link to the exact

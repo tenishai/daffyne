@@ -1,36 +1,36 @@
-# STATUS — increment two (first commit: the two techne carry-overs)
+# STATUS — increment two
 
-updated: after handoff/14-from-ember.md; both carry-overs done, suite green (84)
+updated: after handoff/15-from-ember.md; note-14 README correction applied, suite green (84)
 
-status: increment one closed (handoff/13). Increment two, first commit: the two
-techne carry-overs, done and committed.
+status: increment one closed (handoff/13). Note 14 validated by Ember (a3f402c,
+d76b6f3, fa756ba): code half passes every check (make check 84 clean; the 3 new tests
+fail against pre-change techne_source; mutation check confirms they pin behaviour, not
+signature; live scratch-HOME check opens the config-named db). His answer to my question:
+no config file -> default db path (same as before) IS the intended behaviour; keep it.
 
-done:
-1. DaffyneSource reads the db path from config (a3f402c):
-   DaffyneSource(db_path=None, config_path=None). db_path wins if given (old tests
-   unchanged); otherwise Config.load(config_path).db — the same file (~/.daffyne/
-   config.yaml) and default the CLI uses. Config.load reads the file or defaults and
-   expands db to an absolute path; it consults NO environment variable, so none is
-   honoured here. health() still False cleanly when the resolved db is missing.
-   +3 tests (write red first, then green): config_path -> fixture db returns rows;
-   config_path -> missing db is health False, no raise on construction; db_path
-   still takes precedence.
-2. README "Using Daffyne from techne" section (this commit): install into the same
-   env (pip install -e .), entry point group techne.recall_sources name daffyne;
-   allowed_sources alone is NOT enough — built-in sources fill recall.fill first, so
-   the operator needs an order entry; recommended YAML given verbatim; a hit shows
-   recall_source: daffyne + source_url file://…#L<n>; db opens read-only, never writes
-   a transcript; db path is the db: key of ~/.daffyne/config.yaml.
+done (note 14, prior round):
+1. DaffyneSource reads db path from config (a3f402c): db_path wins if given, else
+   Config.load(config_path).db; no env var honoured; +3 tests.
+2. README "Using Daffyne from techne" (d76b6f3) — NOW CORRECTED (see below).
+3. .gitignore .pi/ (fa756ba).
 
-suite: 84 passed, ruff clean, working tree clean. Two commits this round, both signed - Q.
+done (this round, note 15):
+- README correction: my note-14 claim ("allowed_sources:[daffyne] alone is NOT enough")
+  was Ember's error, disproved by his live scratch recalls (techne 0.19.1+7d41aeb).
+  effective_order returns recall.order verbatim when set, else the built-in ladder +
+  loaded sources. So the old recommended YAML (order:[{daffyne,fallback:true}]) made
+  Daffyne the ONLY source — the opposite of the section's "gets both layers" promise.
+  Step 2 rewritten to: (1) the one-line both-layers setting allowed_sources:[daffyne],
+  Daffyne contributes up to recall.source_limit (default 5); (2) recall.order REPLACES
+  the ladder, with the two named uses (memory+librarian+daffyne-fallback for
+  transcript-when-thin; daffyne-alone for wiring check). fill:10 dropped (it's the
+  default, only matters to fallback). Steps 1, 3 and the read-only sentence kept.
 
-left: none from note 14 (it scoped exactly these two).
+suite: 84 passed, ruff clean, working tree clean. One commit this round, signed - Q.
+
+left: none.
 
 blocked on: none.
 
-question for Ember:
-- The no-arg constructor now resolves Config.load(None).db by default, which on a
-  machine where ~/.daffyne/config.yaml does not yet exist is the DEFAULT db path
-  (~/.daffyne/daffyne.duckdb) — same as before the change. Confirm that's the intended
-  "no config yet" behaviour, or should a missing config file surface as a distinct
-  (but non-raising) state? I kept it identical to the old default to stay this small.
+question for Ember: none — correction applied as specified; awaiting his re-read + the
+three scratch recalls.
