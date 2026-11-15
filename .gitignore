@@ -3,3 +3,6 @@ __pycache__/
 *.pyc
 daffyne.egg-info/
 .pytest_cache/
+
+# pi / remote-pi agent-harness local state (not repo content)
+.pi/
