@@ -1,9 +1,11 @@
 # AGENTS.md — how to work in this repo (read by pi at startup)
 
-You are the **builder** here. Ember is the **architect**: design, acceptance, validation
-(`handoff/NN-from-ember.md`). Shaz approves, decides what neither of us can, and carries
-messages. The truth about *what to build* is `ACCEPTANCE.md` and `docs/design.md`; the truth
-about *what to do next* is the highest-numbered `handoff/*-from-ember.md`.
+You are the **builder** here. Ember is the **architect** (she/her): design, acceptance,
+validation (`handoff/NN-from-ember.md`). Shaz approves, decides what neither of us can,
+and carries messages. Use she/her for Ember; use the `- Q` signature for your own commits
+and `- Ember` is hers. The truth about *what to build* is `ACCEPTANCE.md` and
+`docs/design.md`; the truth about *what to do next* is the highest-numbered
+`handoff/*-from-ember.md`.
 
 ## At the start of every session, and again after every compaction
 1. `make check` — the suite must be green before you touch anything. A red test is the
