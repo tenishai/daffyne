@@ -9,6 +9,7 @@ import pytest
 
 from daffyne.scan import SCHEMA, scan_roots
 from daffyne.techne_source import DaffyneSource  # must import without techne installed
+import yaml
 
 FIX = Path(__file__).parent / "fixtures"
 
@@ -61,3 +62,49 @@ def test_health_true_when_fresh(src):
 
 def test_health_false_without_db(tmp_path):
     assert DaffyneSource(str(tmp_path / "missing.duckdb")).health() is False
+
+
+@pytest.fixture()
+def fixture_db(tmp_path: Path) -> Path:
+    """A tmp duckdb built from the existing fixtures, ready for a config to point at."""
+    db = tmp_path / "configured.duckdb"
+    c = duckdb.connect(str(db))
+    c.execute("LOAD fts")
+    c.execute(SCHEMA)
+    scan_roots(c, {"claude-code": [FIX / "claude"], "pi": [FIX / "pi"]})
+    try:
+        c.execute("PRAGMA drop_fts_index('turns')")
+    except Exception:
+        pass
+    c.execute("PRAGMA create_fts_index('turns','turn_id','text')")
+    c.close()
+    return db
+
+
+def test_config_path_resolves_db_and_searches(tmp_path: Path, fixture_db: Path):
+    """A config file whose db: points at the tmp duckdb -> DaffyneSource(config_path)
+    reads from it (search returns rows). The db path is not passed, only the config."""
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text(yaml.safe_dump({"db": str(fixture_db)}, sort_keys=False))
+    src = DaffyneSource(config_path=str(cfg))
+    assert src.db_path == str(fixture_db)
+    rows = src.search("hello", limit=5)
+    assert len(rows) >= 1
+
+
+def test_config_path_missing_db_health_false_no_raise(tmp_path: Path):
+    """A config whose db: points at a file that does not exist -> construction does
+    not raise, and health() is False."""
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text(yaml.safe_dump({"db": str(tmp_path / "nope.duckdb")}, sort_keys=False))
+    src = DaffyneSource(config_path=str(cfg))  # must not raise
+    assert src.health() is False
+
+
+def test_db_path_still_takes_precedence(tmp_path: Path, fixture_db: Path):
+    """When both are given, db_path wins (existing behaviour the old tests rely on)."""
+    cfg = tmp_path / "config.yaml"
+    other = tmp_path / "other.duckdb"
+    cfg.write_text(yaml.safe_dump({"db": str(other)}, sort_keys=False))
+    src = DaffyneSource(db_path=str(fixture_db), config_path=str(cfg))
+    assert src.db_path == str(fixture_db)
