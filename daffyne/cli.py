@@ -36,18 +36,17 @@ def cmd_scan(cfg, args) -> int:
         for r in roots:
             print(f"root {src}: {r}")
     t0 = time.monotonic()
-    seen, changed, added = scan(con, cfg, rebuild=args.rebuild)
+    seen, changed, added, redacted = scan(con, cfg, rebuild=args.rebuild)
     took = time.monotonic() - t0
-    # note 19: surface the two opt-in diary settings when active, so a run that
-    # indexed only some kinds or redacted secrets says so (the local default is
-    # all kinds / no redaction, which prints nothing).
+    # note 19: surface the kinds setting when it differs from the all-kinds default,
+    # so a scoped run says so.
     all_kinds = {"text", "thinking", "tool_use", "tool_result", "image", "other"}
     if set(cfg.kinds) != all_kinds:
         print("kinds: " + ", ".join(cfg.kinds))
+    # note 20 item 2: redacted: N is the number of rows THIS run's redaction pass
+    # changed (0 on a no-change rescan), not the table state.
     if cfg.redact:
-        n = con.execute(
-            "select count(*) from turns where text like '%[redacted:%'").fetchone()[0]
-        print(f"redacted: {n}")
+        print(f"redacted: {redacted}")
     con.close()
     print(f"files seen: {seen}")
     print(f"changed: {changed}")

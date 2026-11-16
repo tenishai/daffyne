@@ -6,6 +6,7 @@ stays whole; item 3 (env) changes Config.load/DaffyneSource."""
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import duckdb
@@ -139,10 +140,50 @@ def test_redact_default_off_untouched(tmp_path):
 
 
 def test_redact_url_keeps_user():
-    # the url-credential pattern keeps scheme + user, redacts only the password
+    # the url-credential pattern keeps scheme + user, redacts only the password,
+    # and the replacement CARRIES A MARKER (note 20 item 2) so the `redacted: N`
+    # counter can find it. A bare `***` would be a redaction no count can find.
     out = redact("connect via postgres://alice:s3cr3tP4ss!@db.internal:5432/app")
-    assert "postgres://alice:***@db.internal:5432/app" in out
+    assert "postgres://alice:[redacted:url-credential]@db.internal:5432/app" in out
     assert "s3cr3tP4ss!" not in out
+
+
+# ---- note 20 item 1: a private key whose END is not in the row ----------------
+
+def _key_body(n=80):
+    # a base64 run long enough to be a real key body (64+ chars)
+    return "MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQC" + "A1b2C3d4E5f6" * 4
+
+
+def test_redact_key_header_only_with_body():
+    # BEGIN header + body, NO END (truncated at the bottom): header -> end of text
+    text = "output:\n-----BEGIN RSA PRIVATE KEY-----\n" + _key_body() + "\n  more output after"
+    out = redact(text)
+    assert "[redacted:private-key]" in out
+    assert "-----BEGIN" not in out  # the header itself is gone
+    assert _key_body() not in out
+    assert not re.search(r"[A-Za-z0-9+/=]{64,}", out)  # no 64+ base64 run survives
+    assert "more output after" not in out  # from the header to end of text is redacted
+
+
+def test_redact_key_body_and_end_only():
+    # body + END line, NO BEGIN (truncated at the top): start -> END line
+    text = "  first line of output\n" + _key_body() + "\n-----END RSA PRIVATE KEY-----\ntrailer"
+    out = redact(text)
+    assert "[redacted:private-key]" in out
+    assert _key_body() not in out
+    assert not re.search(r"[A-Za-z0-9+/=]{64,}", out)
+    assert "trailer" in out  # text after the END line is kept
+
+
+def test_redact_key_complete_pair():
+    # a complete BEGIN…END pair still redacts as one block (regression: the note-19
+    # path must still work once the dangling logic is in)
+    text = "-----BEGIN RSA PRIVATE KEY-----\n" + _key_body() + "\n-----END RSA PRIVATE KEY-----"
+    out = redact(text)
+    assert "[redacted:private-key]" in out
+    assert _key_body() not in out
+    assert not re.search(r"[A-Za-z0-9+/=]{64,}", out)
 
 
 def test_redact_extra():
@@ -150,6 +191,21 @@ def test_redact_extra():
                  extra=[r"zebra\d+token"])
     assert "zebra1234567890token" not in out
     assert "[redacted:extra]" in out
+
+
+# ---- note 20 item 2: redacted: N reports the RUN, not the table state ----------
+
+def test_redact_count_is_the_run_not_the_table(tmp_path):
+    # a scan that redacts reports the count of rows THIS run changed (a 4th value
+    # from scan_roots), and a no-change rescan reports 0 — not the table state.
+    f = _write(tmp_path / "s.jsonl", _secret_events())
+    con = _con(tmp_path)
+    s1 = scan_roots(con, {"claude-code": [f.parent]}, redact=True)
+    assert s1[3] >= 2  # at least the gh_ and url rows changed this run
+    # a no-change rescan: nothing reinserted, nothing re-redacted
+    s2 = scan_roots(con, {"claude-code": [f.parent]}, redact=True)
+    assert s2[1] == 0 and s2[3] == 0  # changed == 0, redacted == 0
+    con.close()
 
 
 def test_redact_none_safe():

@@ -56,7 +56,7 @@ def test_appended_line_becomes_14(con):
         })
         with pi_file.open("a") as f:
             f.write(line + "\n")
-        seen, changed, added = scan_roots(con, {"claude-code": [root / "fixtures/claude"],
+        seen, changed, added, _red = scan_roots(con, {"claude-code": [root / "fixtures/claude"],
                                           "pi": [root / "fixtures/pi"]})
         assert (changed, added) == (1, 1)
         assert con.execute("select count(*) from turns").fetchone()[0] == 16

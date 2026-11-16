@@ -902,7 +902,7 @@ def index_file(con, source: str, path: Path, skip: list[str] | None = None,
 def scan_roots(con, roots: dict[str, list], rebuild: bool = False,
                batch: int = 256, skip: list[str] | None = None,
                kinds: list[str] | None = None, redact: bool = False,
-               redact_extra: list[str] | None = None) -> tuple[int, int, int]:
+               redact_extra: list[str] | None = None) -> tuple[int, int, int, int]:
     """Scan all configured roots. Returns (files_seen, files_changed, turns_added).
 
     Changed files are split by decision:
@@ -916,7 +916,7 @@ def scan_roots(con, roots: dict[str, list], rebuild: bool = False,
     if rebuild:
         con.execute("delete from turns")
         con.execute("delete from indexed_files")
-    seen = changed = added = 0
+    seen = changed = added = redacted = 0
     for source, root_list in (roots or {}).items():
         full: list[Path] = []     # index/reindex -> staged batch
         appends: list[Path] = []   # append -> per-file index_file
@@ -953,13 +953,13 @@ def scan_roots(con, roots: dict[str, list], rebuild: bool = False,
                     _upsert_file(con, fr, source, stt.st_mtime, stt.st_size, lines)
                     added += c
             if redact:
-                _redact_turns(con, [str(p.resolve()) for p in full], redact_extra)
+                redacted += _redact_turns(con, [str(p.resolve()) for p in full], redact_extra)
         # appends: per-file, only the new tail lines
         for p in appends:
             added += index_file(con, source, p, skip=skip, kinds=kinds)
             if redact:
-                _redact_turns(con, [str(p.resolve())], redact_extra)
-    return seen, changed, added
+                redacted += _redact_turns(con, [str(p.resolve())], redact_extra)
+    return seen, changed, added, redacted
 
 
 def init_db(con) -> bool:
@@ -980,11 +980,14 @@ def init_db(con) -> bool:
 
 
 def scan(con, cfg, rebuild: bool = False) -> tuple[int, int, int]:
-    """Full scan entry point (CLI/MCP). Returns (files_seen, changed, turns_added)."""
+    """Full scan entry point (CLI/MCP). Returns (files_seen, changed, turns_added,
+    redacted) — redacted is the number of rows this run's redaction pass changed
+    (note 20 item 2: `redacted: N` reports the run, not the table state)."""
     fts = init_db(con)
-    seen, changed, added = scan_roots(con, cfg.roots, rebuild=rebuild,
-                                     skip=cfg.skip_events, kinds=cfg.kinds,
-                                     redact=cfg.redact, redact_extra=cfg.redact_extra)
+    seen, changed, added, redacted = scan_roots(con, cfg.roots, rebuild=rebuild,
+                                               skip=cfg.skip_events, kinds=cfg.kinds,
+                                               redact=cfg.redact,
+                                               redact_extra=cfg.redact_extra)
     # DuckDB's fts index is not incremental: create it AFTER rows exist (creating on
     # an empty table then inserting leaves a silently-empty index), and drop+recreate
     # after any changed scan.
@@ -997,4 +1000,4 @@ def scan(con, cfg, rebuild: bool = False) -> tuple[int, int, int]:
             con.execute("PRAGMA create_fts_index('turns','turn_id','text')")
         except Exception as e:
             log.info("fts rebuild skipped: %s", str(e).splitlines()[0][:80])
-    return seen, changed, added
+    return seen, changed, added, redacted
