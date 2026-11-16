@@ -216,6 +216,23 @@ Only `queue-operation` holds any content, and most of even that is boilerplate.
       Perf: redaction is O(N) Python either way (read + regex + write-back), so the pre-insert temp-table
       redaction costs the same as the old post-insert update (measured ~13 s for 30k padded rows, old vs
       new within noise) — no regression. 133 tests pass, ruff clean.
+- [x] **note 23** (Q, 2026-11-16) — Ember confirmed the dead blocks are GONE live (392 MB -> 282 MB,
+      free blocks to the block) but found the note-22 fix was **five times slower** (97.6 s vs 19.0 s
+      all-kinds) and that the free-blocks test passed on the bug it guards against. Three items:
+      1. **`_redact_bulk` round-tripped every staged row through Python** (drop/recreate/executemany over
+         the whole table when 831 changed). Fix: read `rowid, text` (text only, not `*`), and write back
+         ONLY the touched rows (`update _bulk set text=? where rowid=?`). `_bulk` is a temp table so
+         updating it costs no file blocks (the note-22 invariant — never update `turns` — is intact); the
+         drop/create/rewrite is gone. `_redact_rows` unchanged. Measured 30x1000 long rows on this box:
+         round-trip 10.1 s -> update-touched 5.2 s (the O(N) read is now the floor).
+      2. **the free-blocks test is now a real negative.** Long rows (~1.9 KB text each), 12 files x 500
+         rows; each row a UNIQUE id outside the token + pad, so redaction changes only the token and
+         redacted/unredacted rows compress alike (avoiding the identical-rows confound). It FAILS against
+         `98aae6d` (old: 5 free vs 0, verified 5/5 from inside the worktree) and passes on the new code
+         (3/3). Measured numbers recorded in the test comment. This test is the O(N) read of ~12 MB —
+         ~2-3 s under Ember's invocation, ~10 s on this box (local make check ~12 s).
+      3. **housekeeping** — `git worktree prune` + the probe worktrees removed.
+      133 tests pass, ruff clean.
 
 ## left (for increment two / Ember's call)
 - techne wiring (Claude Code's techne MCP + the `recall.allowed_sources` line in
@@ -241,7 +258,7 @@ here, note 21 item 2.)
   second pass). Dropped as an open question (note 21 item 2).
 
 ## done
-- Increment One closed + validated. Increment Two techne carry-overs + notes 15–22 landed.
+- Increment One closed + validated. Increment Two techne carry-overs + notes 15–23 landed.
   make check green (133 tests), ruff clean. Every new test fails against the previous commit
-  (note 22's free-blocks test is the invariant-encoding; its local negative is reported as a
-  caveat, see the note-22 entry).
+  (note 23's free-blocks test is the long-row negative: fails against `98aae6d`, 5/5 verified;
+  the earlier note-22 version passed on the bug and is replaced).
