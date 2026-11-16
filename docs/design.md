@@ -32,8 +32,7 @@ create table turns (
   kind        varchar,           -- text | thinking | tool_use | tool_result | image | other
   tool_name   varchar,           -- for tool_use (the tool) and tool_result (resolved via tool_use_id when cheap, else null)
   text        varchar,           -- the human-readable flattening (below); what search runs on
-  event_type  varchar,           -- the raw `type` field, kept for kind=other
-  raw         json               -- the whole line, untouched
+  event_type  varchar            -- the raw `type` field, kept for kind=other
 );
 create table indexed_files (
   file varchar primary key, source varchar, mtime double, size bigint, lines integer, scanned_at timestamp
@@ -58,7 +57,15 @@ has its rows beyond the old `lines` appended; a shrunk or rewritten file is re-i
 whole. `--rebuild` drops everything and starts over. Appends are indexed per file
 (tail-only); full (re)indexes are batched: read each file with the cheap, order-safe
 single-file `read_json_auto` (line numbers assigned per file via `row_number() over ()`),
-stage the `(file, ln, rawline, ev)` rows, then flatten a batch in one query.
+stage the `(file, ln, ev)` rows, then flatten a batch in one query.
+
+**No `raw` column** (note 17): the `turns` table deliberately does not store the whole
+line. The transcript file is the source of truth and is right there — every row already
+names its `file` and `line`, and `daffyne show FILE:LINE` opens that line and prints its
+JSON. Storing a copy of each line in the db was redundant weight (and a second, derived
+copy that could drift from the file); the anchor plus a one-line reader is the better
+deal. The trade-off: the db is no longer self-contained for a row's full bytes —
+`show` needs the transcript on disk (it will be; Daffyne is local and read-only over it).
 
 **Why not a multi-file glob read**: the obvious batch optimization —
 `read_json(glob, filename=true)` with `row_number() over (partition by filename)` —
@@ -73,7 +80,8 @@ flatten is amortized across a batch. This is the difference between P1 (staged b
 | command | does |
 |---|---|
 | `daffyne scan [--rebuild]` | index new/changed transcripts under the configured roots; prints files seen / changed / turns added |
-| `daffyne recall QUERY [--since DATE] [--until DATE] [--source S] [--role R] [--project SUBSTR] [--limit N] [--json]` | BM25 search over `text`; one line per hit: `ts  source  project  role/kind  excerpt  file:line`. `--json` emits the rows. |
+| `daffyne recall QUERY [--since DATE] [--until DATE] [--source S] [--role R] [--project SUBSTR] [--kind K] [--limit N] [--json] [--sort score|newest|oldest]` | search over `text`; one line per hit: `ts  source  project  role/kind  excerpt  file:line` (the excerpt is whitespace-collapsed so a hit stays on one line). `--kind` filters by content kind (comma-separated); `--sort` orders by BM25 score (default), newest, or oldest. `--json` emits the rows. |
+| `daffyne show FILE:LINE` | open the transcript a recall row points at and print that line's JSON — the anchor, one command away (the `turns` table no longer carries a `raw` column; see below). Exit 2 if the file or line is missing. |
 | `daffyne sql "SELECT …"` | run a read-only query against the db; anything that is not a single SELECT/WITH is refused before it runs |
 | `daffyne status` | roots, db path, files indexed, turns, last scan, FTS freshness |
 

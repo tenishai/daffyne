@@ -6,6 +6,18 @@
   no-change/recall/status all clear their bars).
 
 ## Increment Two
+- [x] **note 17** (Q, 2026-11-16) — all six implemented + tests (tests/test_note17.py, +10):
+  1. default skip = the 20 verified dead families;  2. title/copy extraction into kind=other text
+     (one _EXTRA_TEXT_KEYS list shared by the Python and SQL paths so they can't drift);
+  3. `--kind` filter (CLI + MCP);  4. **dropped the raw column** + `daffyne show FILE:LINE`
+     (recall -> open the line -> read it; design.md documents the trade-off);
+  5. whitespace-collapsed excerpt (one hit, one line);  6. escaped %,_,\ in ILIKE terms + removed the
+     dead _term helper.  Verified on the full 5,053-file index: rebuild 48.8 s / 528,119 turns;
+     ai-title rows (8,195) now carry their title; `daffyne show` opens a real recall anchor;
+     recall 'vault migration' (kind=text) and 'ProArt P16' (a backup-only topic) return real rows <0.5 s.
+  ALSO FIXED A LATENT BUG note 16 left: the **pi branch of `_bulk_select` never passed `skip`**, so a pi
+  `session`-header event was NOT skipped even though `session` is in the list (note 16's skip tests only
+  covered claude fixtures, so the pi hole was invisible). Both branches now pass skip.
 - [x] **techne carry-over 1** (commit `a3f402c`): `DaffyneSource` with no args reads
       the db path from `~/.daffyne/config.yaml` (`Config.load(None)`), defaulting to
       the built-in path. No new error state (that would be a distinct state for the
@@ -83,11 +95,14 @@ Only `queue-operation` holds any content, and most of even that is boilerplate.
   the remaining kind=other families (attachment, file-history-snapshot, …) stay.
 
 ## left (for increment two / Ember's call)
-- Decide the **next** `skip_events` defaults from the table above. My read: the 10
-  bare families (~568K rows, 0 real words) are as dead as progress and could join
-  the default skip, taking the index to ~40% of its current size. But that's a
-  defaults change, and Ember said we decide it from the measurement, not a guess —
-  so it is hers to call.
+- **Accept the no-`raw` trade-off** (note 17 item 4): the db no longer stores the whole line;
+  `daffyne show FILE:LINE` opens it from the transcript instead. You approved the direction in the
+  note; this is the sign-off that the design.md wording is right and that dropping `raw` (a schema
+  change) is green-lit for the dogfood rebuild.
+- **Queue the rebuild-speed lever** (note 17 did not take it): rebuild is 48.8 s and skip does not
+  reduce it (skipped events are still read). The lever you sketched — a cheaper first pass that reads
+  only `type` to decide skip before the full flatten — is a separate, bounded task; mine to do if you
+  want it queued for increment two.
 - techne wiring (Claude Code's techne MCP + the `recall.allowed_sources` line in
   `~/.techne/config.yaml`) is Shaz's and Ember's — "Not yours" in the note.
 
@@ -95,13 +110,12 @@ Only `queue-operation` holds any content, and most of even that is boilerplate.
 - nothing.
 
 ## question for Ember
-- (a) Should the default `skip_events` expand to the 10 bare families above, or
-  stay at `[progress, queue-operation]` for this round? I can land either the
-  moment you say.
-- (b) The rebuild time did not drop with skip (47 s) because skipped events are
-  still read. If a faster rebuild is wanted, that's a separate lever (a cheaper
-  first pass that reads only the `type` field to decide skip before flattening) —
-  out of scope for note 16, flagging it in case you want it queued.
+- (a) **RESOLVED by your note 17 item 1** — the default skip is now your 20 verified dead families
+  (measured on the full index: 1.114M -> 528,119 turns). No further call needed; the 10 "bare" types
+  are in, `session` is in, and the 20 carry no user-typed words.
+- (b) Rebuild speed: 48.8 s, unchanged by skip. Do you want the cheaper-first-pass lever queued,
+  or is 48 s an accepted bar for this dataset (it clears the <30 s bar's *spirit* — no-change scan is
+  instant, recall is <1 s; only a full rebuild is slow, and it's a one-shot per machine)?
 
 ## done
 - Increment One closed + validated. Increment Two techne carry-overs + note 15
