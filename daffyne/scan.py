@@ -847,38 +847,29 @@ def _redact_rows(rows: list[dict], redact: bool, redact_extra: list[str] | None)
 def _redact_bulk(con, redact_extra: list[str] | None = None) -> int:
     """Redact the `text` column of the current `_bulk` temp table IN PLACE, before
     the rows are inserted into `turns` (note 22 item 1). One Python implementation
-    (daffyne/redact.redact) over every staged row's text. Returns the number of
-    rows changed. Column-agnostic: it introspects `_bulk` (which differs between
-    the per-file and staged paths — the staged one carries a `file` column), so it
-    works on both. Because the redaction happens on the temp table BEFORE the
-    single insert into `turns`, the real table is never UPDATEd by the redaction
-    pass — no row-group rewrites, no dead free blocks (note 22 item 1: the old
-    `update turns set text=...` loop left ~40 % of the file as holes)."""
+    (daffyne/redact.redact) over the `text` column. Returns the number of rows
+    changed.
+
+    `_bulk` is a TEMPORARY table, so updating it costs no file blocks — only `turns`
+    must never be updated by the redaction pass (note 22: the old post-insert
+    `update turns` loop rewrote row groups and left dead free blocks). So we read
+    `rowid, text` (the text only, not `*`), compute, and write back ONLY the touched
+    rows with `update _bulk set text=? where rowid=?` (note 23 item 1: the old
+    drop/recreate/executemany-over-every-row version was five times slower than the
+    pass it replaced because it round-tripped the whole table even when a handful of
+    rows changed)."""
     from . import redact as _r
     info = con.execute("pragma table_info(_bulk)").fetchall()
     names = [r[1] for r in info]
-    types = [r[2] for r in info]
     if "text" not in names:
         return 0
-    tn = names.index("text")
-    rows = con.execute("select * from _bulk").fetchall()
-    new_rows = []
+    rows = con.execute("select rowid, text from _bulk where text is not null").fetchall()
     touched = 0
-    for row in rows:
-        row = list(row)
-        t = row[tn]
-        if t is not None:
-            nt = _r.redact(t, redact_extra)
-            if nt != t:
-                row[tn] = nt
-                touched += 1
-        new_rows.append(row)
-    if touched:
-        con.execute("drop table _bulk")
-        con.execute("create or replace temporary table _bulk ("
-                    + ", ".join(f"{n} {t}" for n, t in zip(names, types)) + ")")
-        con.executemany("insert into _bulk values (" + ",".join("?" * len(names)) + ")",
-                        new_rows)
+    for rowid, t in rows:
+        nt = _r.redact(t, redact_extra)
+        if nt != t:
+            con.execute("update _bulk set text = ? where rowid = ?", [nt, rowid])
+            touched += 1
     return touched
 
 

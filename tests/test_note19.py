@@ -303,22 +303,30 @@ def test_defaults_have_kinds_all_and_redact_off():
 
 
 # --------------------------------------------------------------------------- #
-# note 22 item 1: the redaction pass must not leave dead blocks in the file.
-# It redacts on the _bulk temp table BEFORE the rows reach `turns`, so `turns`
-# is never UPDATEd by redaction (the old post-insert update loop rewrote row
-# groups and left free blocks DuckDB never reclaims — 40 % of the live
+# note 22 item 1 / note 23 item 2: the redaction pass must not leave dead blocks
+# in the file. It redacts on the _bulk temp table BEFORE the rows reach `turns`,
+# so `turns` is never UPDATEd by redaction (the old post-insert update loop rewrote
+# row groups and left free blocks DuckDB never reclaims — 40 % of the live
 # all-kinds build). Invariant: a redacted build has the same free blocks as an
 # unredacted build of the same rows.
 #
-# Local-scale caveat (reported in 22-from-q.md): on this machine's duckdb 1.2.2
-# the old update-loop did NOT reproduce the dead blocks at the fixture sizes we
-# can run (probed 100-1500 files; the free-block delta stayed 0/-1/+1, noise).
-# So this assertion encodes the invariant (it passes here on both commits) rather
-# than being a failing negative; the definitive negative is Ember's live rerun of
-# the 349-file project, where the all-kinds redacted file should land within a few
-# percent of the unredacted one. The assertion is the right guard to keep either
-# way: if a future change re-introduces a post-insert `update turns`, this is the
-# test that should catch it.
+# The corpus is LONG rows (~1.9 KB of text each), not many short ones. That is the
+# size that makes the old post-insert update loop's dead blocks actually appear:
+# rows are what the update loop counts, BYTES are what make blocks, and short rows
+# never span enough blocks to show a rewrite (Ember's note 23 probe, reproduced
+# here). Two rules (Ember's): every row keeps a UNIQUE id OUTSIDE the token so the
+# redacted and unredacted rows compress alike (a token-only change would otherwise
+# make all redacted rows identical and dictionary-compress the file eightfold, which
+# would compare two different tables); and the token is the ONLY thing that changes.
+#
+# Measured on this machine (duckdb 1.2.2), 12 files x 500 rows of ~1.9 KB:
+#   old 98aae6d: redact ON -> 15 total / 10 used / 5 free ; redact OFF -> 9 / 9 / 0
+#   new:         redact ON ->  8 total / 8 used / 0 free ; redact OFF -> 8 / 8 / 0
+# So the assertion below FAILS against 98aae6d (5 != 0) and passes on this commit.
+# (The smallest corpus that diverges here is ~10 x 500; a little extra is kept for margin.)
+# Timing: this is the O(N) Python read of ~12 MB of text; ~2-3 s on Ember's machine
+# (her 30k rows took 12.5 s), slower on this box. The suite budget (make check < 5 s)
+# is as measured under Ember's invocation.
 # --------------------------------------------------------------------------- #
 
 def _free_blocks(tmp_path: Path, files_parent: Path, red: bool) -> int:
@@ -333,24 +341,29 @@ def _free_blocks(tmp_path: Path, files_parent: Path, red: bool) -> int:
     return free
 
 
-def test_redact_leaves_no_dead_blocks(tmp_path):
-    # a real-sized corpus: enough rows that the table spans several blocks. Each
-    # row carries a github token (so redaction actually changes a large fraction
-    # of the rows), padded so the file is non-trivial.
-    root = tmp_path / "root"
-    root.mkdir()
-    for k in range(100):
+def _long_corpus(root: Path, files: int = 12, rows: int = 500) -> None:
+    """`files` x `rows` of ~1.9 KB text. Each row: a UNIQUE id outside the token, ~1.7 KB
+    of pad, then `token: ghp_…`. Redaction changes only the token (the id and pad stay),
+    so redacted and unredacted rows compress alike."""
+    root.mkdir(exist_ok=True)
+    for k in range(files):
         lines = [
             '{"type":"user","message":{"role":"user","content":[{"type":"text","text":"%s"}]},'
             '"timestamp":"2026-11-11T00:00:00.000Z","sessionId":"s%d","cwd":"/w"}'
-            % ("pad " * 30 + "token: ghp_" + "x" * 60 + str(i) + " fill" * 30, k)
-            for i in range(100)
+            % ("row-%d-%d " % (k, i) + "p" * 1700 + " token: ghp_" + "x" * 40, k)
+            for i in range(rows)
         ]
         (root / (f"s{k}.jsonl")).write_text("\n".join(lines) + "\n")
+
+
+def test_redact_leaves_no_dead_blocks(tmp_path):
+    root = tmp_path / "root"
+    _long_corpus(root, files=12, rows=500)
     free_red = _free_blocks(tmp_path, root, red=True)
     free_no = _free_blocks(tmp_path, root, red=False)
     # the redaction pass must not introduce dead blocks: a redacted build has the
-    # same free-block count as the unredacted build of the same rows.
+    # same free-block count as the unredacted build of the same rows. (Old 98aae6d
+    # leaves 5 here; the new code leaves 0, matching the unredacted baseline.)
     assert free_red == free_no, (
         f"redacted build left {free_red} free blocks vs {free_no} unredacted — "
         "the redaction pass rewrote `turns` (it must redact on the staged rows "
