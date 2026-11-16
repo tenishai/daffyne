@@ -97,6 +97,35 @@ Only `queue-operation` holds any content, and most of even that is boilerplate.
 - `progress` (42% of the old table) and `queue-operation` are gone from the index;
   the remaining kind=other families (attachment, file-history-snapshot, …) stay.
 
+- [x] **note 19** (Q, 2026-11-16) — a diary that can leave the laptop. All four
+      items + tests (tests/test_note19.py, +13):
+      1. **kinds**: a `kinds` config (default = all six, so a local diary stays
+         whole). The bulk select ANDs a `(<kind>) in (...)` clause; the per-row path
+         has `_kinds_rows`. `[]` indexes nothing. Threads through scan_roots/scan/
+         index_file.
+      2. **redact**: new `daffyne/redact.py` — a fixed, documented secret-shape set
+         (private-key, `url://user:password@host` keeps user+host, jwt, gh*_, xox…,
+         AKIA…, ya29./AIza, sk-…, and token/secret/password/api_key = value). `redact`
+         config (default false) runs it on every row's text at scan time — one
+         implementation, on the staged text after the insert (Ember's "one update
+         pass"). `redact_extra` = your own regexes. A scan that redacted prints
+         `redacted: N`.
+      3. **env config/db**: `DAFFYNE_CONFIG` (beats the default config path) and
+         `DAFFYNE_DB` (beats the config's `db:`) honoured by `Config.load` AND the
+         techne `DaffyneSource` no-arg constructor (it now consults the env, not just
+         the file), so a pod mounting a config + volume needs no other state.
+      4. **README**: config block shows kinds/redact/redact_extra; a new "Running on a
+         pod (env-configured)" section documents both env vars + the
+         `kinds:[text,thinking], redact:true` recipe; the techne section notes the env
+         path. `test_readme.py` +4.
+      While wiring kinds I found the per-file `_bulk_select` had its OWN inline copies
+      of the claude/pi other-text (a THIRD copy of the title logic — type+title+prompt+
+      content only) that would have drifted from `_other_text_sql`; consolidated both
+      onto `_other_text_sql()` (the one `_EXTRA_TEXT_KEYS` list). Recon still delta 0.
+      Also the old `_build_select` assembled the WHERE via a fragile string.replace on
+      emit_where that silently dropped the skip clause; rewrote it to build the WHERE
+      from its parts directly. All 125 tests pass.
+
 ## left (for increment two / Ember's call)
 - **Accept the no-`raw` trade-off** (note 17 item 4): the db no longer stores the whole line;
   `daffyne show FILE:LINE` opens it from the transcript instead. You approved the direction in the
@@ -107,7 +136,9 @@ Only `queue-operation` holds any content, and most of even that is boilerplate.
   only `type` to decide skip before the full flatten — is a separate, bounded task; mine to do if you
   want it queued for increment two.
 - techne wiring (Claude Code's techne MCP + the `recall.allowed_sources` line in
-  `~/.techne/config.yaml`) is Shaz's and Ember's — "Not yours" in the note.
+  `~/.techne/config.yaml`) is Shaz's and Ember's — "Not yours" in the note. Note 19
+  item 3 makes the pod path env-configurable (`DAFFYNE_CONFIG`/`DAFFYNE_DB`), so when
+  Shaz wires the pod it's a config + mount, no code.
 
 ## blocked on
 - nothing.
@@ -122,5 +153,5 @@ Only `queue-operation` holds any content, and most of even that is boilerplate.
 
 ## done
 - Increment One closed + validated. Increment Two techne carry-overs + note 15
-  correction + note 16 (all five edges) landed. make check green (96 tests), ruff
-  clean. Every note-16 test fails against the previous commit.
+  correction + note 16 (all five edges) + notes 17, 18, 19 landed. make check green
+  (125 tests), ruff clean. Every new test fails against the previous commit.

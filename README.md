@@ -95,7 +95,7 @@ schema change — e.g. a dropped column — delete `~/.daffyne/daffyne.duckdb` a
 ## Configuration
 
 `~/.daffyne/config.yaml` (created by the first `scan` with defaults) holds the scan
-roots, the db path, the batch size, and `skip_events`:
+roots, the db path, the batch size, `skip_events`, `kinds`, and `redact`:
 
 ```yaml
 roots:
@@ -104,14 +104,63 @@ roots:
 db: /home/shaz/.daffyne/daffyne.duckdb
 batch: 256
 skip_events: [progress, queue-operation, ...]   # event types not to index at all
+kinds: [text, thinking, tool_use, tool_result, image, other]  # content kinds to index
+redact: false        # true = scrub secret-shape substrings at scan time
+redact_extra: []     # your own extra redact regexes (raw Python regex)
 ```
 
-`skip_events` is a list of transcript event `type`s to skip entirely (they are read
+**`skip_events`** is a list of transcript event `type`s to skip entirely (they are read
 but not stored, so they add no searchable text). The shipped default is the verified
 dead families (progress, queue-operation, attachment, file-history-snapshot, … — the
 ones with no user-typed words). Set it to `[]` to index **everything**, or to a
-shorter list to keep a family you actually search. An existing config keeps whatever
-it already had; only a fresh config gets the new default.
+shorter list to keep a family you actually search.
+
+**`kinds`** filters which *content* kinds become rows, on top of `skip_events`. The
+shipped default is all six (`text`, `thinking`, `tool_use`, `tool_result`, `image`,
+`other`), so a local diary indexes everything. On a host you are happy shipping a copy
+of (a pod), set it to the kinds you actually search:
+
+```yaml
+kinds: [text, thinking]
+redact: true
+```
+
+`daffyne scan` then indexes only user/assistant text and thinking, and prints
+`kinds: text, thinking` and `redacted: N` so the run says what it did. An empty list
+indexes nothing; `other` (the kind for non-message events like session headers) is
+included in the default.
+
+**`redact`** (default `false`) runs a fixed, documented set of secret-shape regexes
+over every row's text at scan time, replacing matches with `[redacted:<class>]`
+(the url-credential form keeps `scheme://user:` and the host, redacting only the
+password). It covers: private-key blocks, `url://user:password@host`, JWTs, GitHub
+(`gh*_`), Slack (`xox…`), AWS access keys (`AKIA…`), Google (`ya29.`/`AIza`),
+OpenAI-style (`sk-…`), and `token`/`secret`/`password`/`api_key = <value>`
+assignments. It is deliberately NOT a content scanner — it only kills the *shapes*,
+and only when you turn it on, so your local diary stays whole by default. Add your
+own regexes under `redact_extra` (each becomes `[redacted:extra]`).
+
+### Running on a pod (env-configured)
+
+The config file and the db path both honour environment variables, so a pod can mount
+them without a config file:
+
+| Variable | Meaning |
+|---|---|
+| `DAFFYNE_CONFIG` | path to the config file (beats the default `~/.daffyne/config.yaml`) |
+| `DAFFYNE_DB` | the DuckDB file to read/write (beats the config's `db:`) |
+
+With both set, `daffyne scan` and the techne adapter use no other state — the config
+points at the mounted transcript root and the db is the mounted volume. Example mount:
+
+```
+DAFFYNE_CONFIG=/etc/daffyne/config.yaml   # roots: your transcript mount; kinds: [text, thinking]; redact: true
+DAFFYNE_DB=/var/daffyne/daffyne.duckdb
+```
+
+Because `kinds` and `redact` are per-config, the pod's `~/.daffyne` (or whatever
+`DAFFYNE_CONFIG` points at) is the one place to make that machine's diary smaller and
+scrubbed; your laptop's config is untouched.
 
 ## Using Daffyne from techne
 
@@ -147,4 +196,7 @@ layer and the full transcript. To use it:
    line of the original transcript, which is never modified.
 
 The db path Daffyne reads is the `db:` key of `~/.daffyne/config.yaml` (the same file
-the CLI uses), so point it at a built index with `daffyne scan` first.
+the CLI uses), so point it at a built index with `daffyne scan` first. On a pod, set
+`DAFFYNE_CONFIG` and/or `DAFFYNE_DB` instead — the techne adapter resolves the db from
+those env vars the same way the CLI does (see *Running on a pod* above), so the
+config file and the mounted volume are the only state it needs.
