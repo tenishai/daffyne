@@ -38,6 +38,16 @@ def cmd_scan(cfg, args) -> int:
     t0 = time.monotonic()
     seen, changed, added = scan(con, cfg, rebuild=args.rebuild)
     took = time.monotonic() - t0
+    # note 19: surface the two opt-in diary settings when active, so a run that
+    # indexed only some kinds or redacted secrets says so (the local default is
+    # all kinds / no redaction, which prints nothing).
+    all_kinds = {"text", "thinking", "tool_use", "tool_result", "image", "other"}
+    if set(cfg.kinds) != all_kinds:
+        print("kinds: " + ", ".join(cfg.kinds))
+    if cfg.redact:
+        n = con.execute(
+            "select count(*) from turns where text like '%[redacted:%'").fetchone()[0]
+        print(f"redacted: {n}")
     con.close()
     print(f"files seen: {seen}")
     print(f"changed: {changed}")

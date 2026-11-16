@@ -188,7 +188,8 @@ _TU_CTE = (
 )
 
 
-def _bulk_select(source: str, skip: list[str] | None = None) -> str:
+def _bulk_select(source: str, skip: list[str] | None = None,
+                 kinds: list[str] | None = None) -> str:
     """The SELECT that flattens one file's events into turns-shaped columns.
 
     Column order MUST match _INSERT_COLS below: turn_id, source, file, line,
@@ -217,7 +218,7 @@ def _bulk_select(source: str, skip: list[str] | None = None) -> str:
         event_type = "coalesce(json_extract_string(ev, '$.type'), '')"
         ts = "json_extract_string(ev, '$.timestamp')"
         return _build_select(session_id, project, role, kind, tool_name, text,
-                             event_type, ts, skip=skip)
+                             event_type, ts, skip=skip, kinds=kinds)
 
     # claude-code
     project = "json_extract_string(ev, '$.cwd')"
@@ -255,15 +256,9 @@ def _bulk_select(source: str, skip: list[str] | None = None) -> str:
     # is null). For a non-message line b is null (BLOCK_CLAUDE), so _flatten_case
     # would use the scalar branch — which for claude pulls message.content. We
     # must override that with _other_text for non-message types, so branch on IS_MSG.
-    # _other_text joins the non-empty of {type, title, prompt, content} with a
-    # single space. Build them space-separated then collapse runs of whitespace
-    # to one space (a null part contributes '' and would otherwise leave gaps).
-    other_text = ("regexp_replace(" +
-                  "trim(coalesce(json_extract_string(ev, '$.type'), '') "
-                  "|| ' ' || coalesce(json_extract_string(ev, '$.title'), '') "
-                  "|| ' ' || coalesce(json_extract_string(ev, '$.prompt'), '') "
-                  "|| ' ' || coalesce(json_extract_string(ev, '$.content'), '')), "
-                  "' +', ' ')")  # collapse runs of spaces to one
+    # other_text = _other_text_sql(): the SAME _EXTRA_TEXT_KEYS list the Python path
+    # uses, generated, so the per-file bulk and staged SQL cannot drift (note 19).
+    other_text = _other_text_sql()
     text = ("case when not " + IS_MSG + " then " + other_text + " else ("
             + _flatten_case("claude-code") + ") end")
     event_type = "coalesce(json_extract_string(ev, '$.type'), '')"
@@ -277,7 +272,7 @@ def _bulk_select(source: str, skip: list[str] | None = None) -> str:
     return _build_select(session_id, project, role, kind, tool_name, text,
                          event_type, ts, join=join,
                          block_idx=BLOCK_IDX_CLAUDE,
-                         emit_where=EMIT_WHERE_CLAUDE, skip=skip)
+                         emit_where=EMIT_WHERE_CLAUDE, skip=skip, kinds=kinds)
 
 
 # claude _other_text as SQL: joins the non-empty of the SAME _EXTRA_TEXT_KEYS the
@@ -306,7 +301,8 @@ def _skip_clause(skip: list[str]) -> str:
 def _build_select(session_id, project, role, kind, tool_name, text, event_type, ts,
                   join: str = "", block_idx: str = BLOCK_IDX,
                   emit_where: str = EMIT_WHERE,
-                  skip: list[str] | None = None) -> str:
+                  skip: list[str] | None = None,
+                  kinds: list[str] | None = None) -> str:
     """Assemble the flatten SELECT from its per-source column expressions.
 
     Column order MUST match _BULK_OUT_COLS: line, session_id, project, ts,
@@ -316,7 +312,8 @@ def _build_select(session_id, project, role, kind, tool_name, text, event_type, 
     claude tool_result backfill joins a tool_use CTE); `block_idx`/`emit_where`
     are the per-source expansion bound and emit rule (pi vs claude). There is no
     raw column (note 17 item 4): the transcript stays on disk, each row names
-    its file:line, and `daffyne show` opens it.
+    its file:line, and `daffyne show` opens it. `skip` (by event type, note 16)
+    and `kinds` (by content kind, note 19) are ANDed onto the emit where.
     """
     select = (
         "select\n"
@@ -330,15 +327,27 @@ def _build_select(session_id, project, role, kind, tool_name, text, event_type, 
         "  replace(" + text + ", chr(0), chr(65533)) as text,\n"  # NUL -> U+FFFD at ingest
         "  " + event_type + " as event_type\n"
         "from idx" + join + "\n"
-        "where " + emit_where
+        "where "
     )
-    skip = _skip_clause(skip or [])
-    if skip:
-        # AND the skip condition onto the emit WHERE (wrap it so the boolean
-        # composition is unambiguous regardless of how emit_where is parenthesized).
-        return select.replace("where " + emit_where,
-                              "where (" + emit_where + ") and " + skip)
-    return select
+    # Build the WHERE directly: the emit gate plus skip (event type, note 16) and
+    # kinds (content kind, note 19), each ANDed. No string-replace — the previous
+    # replace-on-emit_where was fragile to parenthesization and silently dropped
+    # the skip clause (fixed note 17); building it is the only safe way.
+    parts = ["(" + emit_where + ")"]
+    for clause in (_skip_clause(skip or []), _kinds_clause(kinds, kind)):
+        if clause:
+            parts.append(clause)
+    return select + " and ".join("(" + p + ")" for p in parts)
+
+
+def _kinds_clause(kinds: list[str] | None, kind: str) -> str:
+    """`(<kind expr>) in ('text','thinking',...)` — note 19 item 1. None = index
+    all (the default, no clause); an empty list = index nothing (1=0)."""
+    if kinds is None:
+        return ""
+    if not kinds:
+        return "1=0"
+    return ("(" + kind + ") in (" + ",".join("'" + k + "'" for k in kinds) + ")")
 
 
 def _flatten_case(source: str) -> str:
@@ -373,10 +382,9 @@ def _flatten_case(source: str) -> str:
     # branch is reached only for the session header (the only pi event with no
     # array content that emits a row).
     if source == "pi":
-        scalar = ("trim(coalesce(json_extract_string(ev, '$.type'), '') "
-                  "|| ' ' || coalesce(json_extract_string(ev, '$.title'), '') "
-                  "|| ' ' || coalesce(json_extract_string(ev, '$.prompt'), '') "
-                  "|| ' ' || coalesce(json_extract_string(ev, '$.content'), ''))")
+        # the session header's text is the SAME _other_text the claude path uses
+        # (_other_text_sql), so both stay on the one _EXTRA_TEXT_KEYS list.
+        scalar = _other_text_sql()
     else:
         scalar = "coalesce(json_extract_string(ev, '$.message.content'), '')"
     parts = [
@@ -565,12 +573,12 @@ def _next_turn_id(con) -> int:
 
 
 def _bulk_insert(con, source: str, path: Path, session_cwd: str | None = None,
-                 skip: list[str] | None = None) -> int:
+                 skip: list[str] | None = None, kinds: list[str] | None = None) -> int:
     """Flatten one whole file in DuckDB and insert the turn rows in a single
     statement. Returns the number of rows added. Falls back to the per-row Python
     path if the bulk query fails (e.g. a line read_json_auto can't parse)."""
     file = str(path)
-    sel = _bulk_select(source, skip=skip)
+    sel = _bulk_select(source, skip=skip, kinds=kinds)
     cols = ", ".join(_BULK_OUT_COLS)
     # per-source block element + expansion bound (claude gates on event type):
     # pi expands any array content; claude expands only message types' content.
@@ -622,6 +630,7 @@ def _bulk_insert(con, source: str, path: Path, session_cwd: str | None = None,
             for r in parse_line(source, file, lineno, ev, session_cwd=session_cwd)
         ]
         rows = _skip_rows(rows, skip)
+        rows = _kinds_rows(rows, kinds)
         if rows:
             _insert_rows(con, rows, _next_turn_id(con))
         return len(rows)
@@ -636,9 +645,20 @@ def _skip_rows(rows: list[dict], skip: list[str] | None) -> list[dict]:
     return [r for r in rows if r["event_type"] not in s]
 
 
+def _kinds_rows(rows: list[dict], kinds: list[str] | None) -> list[dict]:
+    """Drop rows whose kind is not in `kinds` (note 19 item 1). None = keep all
+    (the default); an empty list keeps nothing. Mirrors the bulk select's kinds
+    clause so the per-row and bulk paths agree."""
+    if kinds is None:
+        return rows
+    k = set(kinds)
+    return [r for r in rows if r["kind"] in k]
+
+
 def _bulk_insert_staged(con, source: str, files: list[Path],
                         session_cwd_map: dict[str, str | None] | None = None,
-                        skip: list[str] | None = None) -> dict[str, int]:
+                        skip: list[str] | None = None,
+                        kinds: list[str] | None = None) -> dict[str, int]:
     """Flatten a BATCH of files in one pass: read each file with the cheap, order-safe
     single-file read_json_auto (line numbers assigned per file via row_number() over (),
     proven deterministic), stage (file, ln, ev) rows, then run ONE flatten query over
@@ -739,7 +759,7 @@ def _bulk_insert_staged(con, source: str, files: list[Path],
         join=tu_join + extra_join,
         block_idx=block_idx,
         emit_where=(EMIT_WHERE_CLAUDE if source == "claude-code" else EMIT_WHERE),
-        skip=skip)
+        skip=skip, kinds=kinds)
     # The select (from _build_select) projects `idx.ln as line` first, then the 8
     # columns. We need a `file` column as well, so inject `idx.file as file` as the
     # first projected column; the rest is unchanged.
@@ -774,7 +794,8 @@ def _bulk_insert_staged(con, source: str, files: list[Path],
         for f in stage_ok:
             cwd = session_cwd_map.get(str(f.resolve()),
                                       _pi_header_cwd(f) if source == "pi" else None)
-            counts[str(f.resolve())] = _bulk_insert(con, source, f, session_cwd=cwd, skip=skip)
+            counts[str(f.resolve())] = _bulk_insert(con, source, f, session_cwd=cwd,
+                                                    skip=skip, kinds=kinds)
     con.execute("drop table _stage")
     return counts
 
@@ -787,6 +808,28 @@ def _insert_rows(con, rows: list[dict], start_id: int) -> None:
             [start_id + i, r["source"], r["file"], r["line"], r["session_id"], r["project"],
              r["ts"], r["role"], r["kind"], r["tool_name"], r["text"], r["event_type"]],
         )
+
+
+def _redact_turns(con, files: list[str], redact_extra: list[str] | None = None) -> int:
+    """Apply the redaction pass to the turns of `files` in place (note 19 item 2).
+    One Python implementation (daffyne/redact.redact) over every row's text; each
+    changed row is UPDATEd. Returns the number of rows touched. This is the single
+    redaction implementation used by both the bulk and per-row paths (Ember's
+    'one implementation, on the staged text column after the insert')."""
+    from . import redact as _r
+    if not files:
+        return 0
+    touched = 0
+    for fr in files:
+        rows = con.execute(
+            "select turn_id, text from turns where file = ? and text is not null",
+            [fr]).fetchall()
+        for tid, text in rows:
+            new = _r.redact(text, redact_extra)
+            if new != text:
+                con.execute("update turns set text = ? where turn_id = ?", [new, tid])
+                touched += 1
+    return touched
 
 
 def _upsert_file(con, file: str, source: str, mtime: float, size: int, lines: int) -> None:
@@ -817,7 +860,8 @@ def decide(st: os.stat_result, prev: dict | None) -> str:
     return "reindex"
 
 
-def index_file(con, source: str, path: Path, skip: list[str] | None = None) -> int:
+def index_file(con, source: str, path: Path, skip: list[str] | None = None,
+               kinds: list[str] | None = None) -> int:
     """Index one transcript per the incremental rules. Returns rows added."""
     st = path.stat()
     file = str(path.resolve())
@@ -835,7 +879,8 @@ def index_file(con, source: str, path: Path, skip: list[str] | None = None) -> i
         if d == "reindex":
             con.execute("delete from turns where file = ?", [file])
         # full-file bulk load: one DuckDB round-trip per file
-        n = _bulk_insert(con, source, path, session_cwd=session_cwd, skip=skip)
+        n = _bulk_insert(con, source, path, session_cwd=session_cwd,
+                         skip=skip, kinds=kinds)
     else:  # append: only the new lines, per-row (append is rare and small)
         events = _read_lines(path, after=int(prev["lines"]))
         rows = [
@@ -844,6 +889,7 @@ def index_file(con, source: str, path: Path, skip: list[str] | None = None) -> i
             for r in parse_line(source, file, lineno, ev, session_cwd=session_cwd)
         ]
         rows = _skip_rows(rows, skip)
+        rows = _kinds_rows(rows, kinds)
         n = len(rows)
         if rows:
             _insert_rows(con, rows, _next_turn_id(con))
@@ -854,7 +900,9 @@ def index_file(con, source: str, path: Path, skip: list[str] | None = None) -> i
 
 
 def scan_roots(con, roots: dict[str, list], rebuild: bool = False,
-               batch: int = 256, skip: list[str] | None = None) -> tuple[int, int, int]:
+               batch: int = 256, skip: list[str] | None = None,
+               kinds: list[str] | None = None, redact: bool = False,
+               redact_extra: list[str] | None = None) -> tuple[int, int, int]:
     """Scan all configured roots. Returns (files_seen, files_changed, turns_added).
 
     Changed files are split by decision:
@@ -896,7 +944,7 @@ def scan_roots(con, roots: dict[str, list], rebuild: bool = False,
             pmap = {str(p.resolve()): p for p in full}
             for i in range(0, len(full), batch):
                 chunk = full[i:i + batch]
-                counts = _bulk_insert_staged(con, source, chunk, skip=skip)
+                counts = _bulk_insert_staged(con, source, chunk, skip=skip, kinds=kinds)
                 for fr, c in counts.items():
                     p = pmap[fr]
                     stt = p.stat()
@@ -904,9 +952,13 @@ def scan_roots(con, roots: dict[str, list], rebuild: bool = False,
                         lines = sum(1 for _ in f)
                     _upsert_file(con, fr, source, stt.st_mtime, stt.st_size, lines)
                     added += c
+            if redact:
+                _redact_turns(con, [str(p.resolve()) for p in full], redact_extra)
         # appends: per-file, only the new tail lines
         for p in appends:
-            added += index_file(con, source, p, skip=skip)
+            added += index_file(con, source, p, skip=skip, kinds=kinds)
+            if redact:
+                _redact_turns(con, [str(p.resolve())], redact_extra)
     return seen, changed, added
 
 
@@ -931,7 +983,8 @@ def scan(con, cfg, rebuild: bool = False) -> tuple[int, int, int]:
     """Full scan entry point (CLI/MCP). Returns (files_seen, changed, turns_added)."""
     fts = init_db(con)
     seen, changed, added = scan_roots(con, cfg.roots, rebuild=rebuild,
-                                     skip=cfg.skip_events)
+                                     skip=cfg.skip_events, kinds=cfg.kinds,
+                                     redact=cfg.redact, redact_extra=cfg.redact_extra)
     # DuckDB's fts index is not incremental: create it AFTER rows exist (creating on
     # an empty table then inserting leaves a silently-empty index), and drop+recreate
     # after any changed scan.
