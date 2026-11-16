@@ -15,6 +15,10 @@ DEFAULTS = {
     },
     "excerpt_chars": 300,
     "log_level": "info",
+    # event types that emit no row at scan time (they carry no words a person
+    # typed). The file is still counted in `files seen`; only the row is skipped.
+    # Note 16 item 2. Set [] to index every event.
+    "skip_events": ["progress", "queue-operation"],
 }
 
 
@@ -24,6 +28,7 @@ class Config:
     roots: dict[str, list[Path]] = field(default_factory=dict)
     excerpt_chars: int = 300
     log_level: str = "info"
+    skip_events: list[str] = field(default_factory=lambda: ["progress", "queue-operation"])
 
     @classmethod
     def load(cls, path: str | Path | None = None) -> Config:
@@ -42,6 +47,9 @@ class Config:
             roots=roots,
             excerpt_chars=int(merged.get("excerpt_chars", 300)),
             log_level=str(merged.get("log_level", "info")),
+            skip_events=list(merged.get("skip_events")
+                             if merged.get("skip_events") is not None
+                             else DEFAULTS["skip_events"]),
         )
 
     @classmethod
