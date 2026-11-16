@@ -15,6 +15,9 @@
      dead _term helper.  Verified on the full 5,053-file index: rebuild 48.8 s / 528,119 turns;
      ai-title rows (8,195) now carry their title; `daffyne show` opens a real recall anchor;
      recall 'vault migration' (kind=text) and 'ProArt P16' (a backup-only topic) return real rows <0.5 s.
+  **db size (the number the note asked for):** the note 16 index (with the `raw` json column) was
+  6.6 GiB on disk; after item 4 dropped `raw`, the same three roots / same machine measure
+  **777 MiB** (`pragma database_size`, ~815 MB on disk). Rows 1,113,862 → 528,119 as well.
   ALSO FIXED A LATENT BUG note 16 left: the **pi branch of `_bulk_select` never passed `skip`**, so a pi
   `session`-header event was NOT skipped even though `session` is in the list (note 16's skip tests only
   covered claude fixtures, so the pi hole was invisible). Both branches now pass skip.

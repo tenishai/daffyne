@@ -43,20 +43,44 @@ def test_kind_filter_comma_separated(tmp_path):
 
 
 # ---- item 2: title/copy extraction for kind=other ---------------------------
-
-def test_other_text_includes_title():
-    # a claude event with a title and a prompt should carry both in its text
-    ev = {"type": "file-history-snapshot", "title": "My Session Title",
-          "prompt": "what was I doing?", "timestamp": "2026-11-11T08:00:00Z"}
-    text = _other_text(ev)
-    assert "My Session Title" in text
-    assert "what was I doing?" in text
-
+# These must FAIL at note 16 (77a5995): the old _other_text read only type/prompt/
+# content, NOT the title-family keys (aiTitle/summary/customTitle/prUrl). Using the
+# NEW keys is what makes the test discriminate the change.
 
 def test_other_text_includes_ai_title():
-    ev = {"type": "ai-title", "title": "Debugging the vault migration",
+    # aiTitle is a NEW key (note 17 item 2); the old code read only `title`
+    ev = {"type": "ai-title", "aiTitle": "Debugging the vault migration",
           "timestamp": "2026-11-11T08:00:00Z"}
     assert "Debugging the vault migration" in _other_text(ev)
+
+
+def test_other_text_includes_summary_and_pr_url():
+    ev = {"type": "some-event", "summary": "the summary copy", "prUrl": "https://pr.example/7",
+          "timestamp": "2026-11-11T08:00:00Z"}
+    t = _other_text(ev)
+    assert "the summary copy" in t
+    assert "https://pr.example/7" in t
+
+
+def test_scan_root_picks_up_ai_title_in_text(tmp_path):
+    # (b) a fixture file holding one ai-title event with aiTitle goes through
+    # scan_roots and the row's text must contain the title. This exercises the
+    # SQL path (the path every real file takes) and fails if the SQL key list is
+    # cut - it is the test that guards the bulk path, not just parse_line.
+    import json as _json
+    fdir = tmp_path / "proj-x"
+    fdir.mkdir()
+    f = fdir / "s.jsonl"
+    ev = {"type": "ai-title", "sessionId": "s", "cwd": "/proj-x",
+          "timestamp": "2026-11-11T08:00:00Z", "aiTitle": "Migrating kafka to managed"}
+    f.write_text(_json.dumps(ev) + "\n")
+    con = _con(tmp_path)
+    scan_roots(con, {"claude-code": [tmp_path]})
+    rows = con.execute(
+        "select text from turns where event_type='ai-title'").fetchall()
+    assert rows, "ai-title row missing"
+    assert any("Migrating kafka to managed" in (r[0] or "") for r in rows), \
+        f"title not in SQL-path text: {[r[0] for r in rows]}"
 
 
 # ---- item 4: daffyne show ----------------------------------------------------
