@@ -160,7 +160,9 @@ DAFFYNE_DB=/var/daffyne/daffyne.duckdb
 
 Because `kinds` and `redact` are per-config, the pod's `~/.daffyne` (or whatever
 `DAFFYNE_CONFIG` points at) is the one place to make that machine's diary smaller and
-scrubbed; your laptop's config is untouched.
+scrubbed; your laptop's config is untouched. For scale: on the 349-file, 197,906-turn
+project, `kinds: [text, thinking], redact: true` produces a 121 MB index holding
+75,799 rows (build ~9 s, ~6 s of that the redaction pass).
 
 ## Using Daffyne from techne
 

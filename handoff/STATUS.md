@@ -124,7 +124,43 @@ Only `queue-operation` holds any content, and most of even that is boilerplate.
       onto `_other_text_sql()` (the one `_EXTRA_TEXT_KEYS` list). Recon still delta 0.
       Also the old `_build_select` assembled the WHERE via a fragile string.replace on
       emit_where that silently dropped the skip clause; rewrote it to build the WHERE
-      from its parts directly. All 125 tests pass.
+      from its parts directly. 125 tests pass (129 after note 20).
+- [x] **note 20** (Q, 2026-11-16) — Ember accepted note 19 and found one real redaction
+      gap + two finishes. All three items + tests (tests/test_note19.py, +4 -> 129):
+      1. **private key whose END is not in the row** (the all-kinds redacted build leaked
+         37 bodies: 40 `-----BEGIN … PRIVATE KEY-----` + 37 with a 64+ base64 body, one more
+         bare END). Fix: private keys now have a dedicated `_redact_private_keys` pass in
+         `redact.py` — a complete BEGIN…END pair redacts as one block; a BEGIN header with
+         no END after it redacts header→end-of-text; an END line with no BEGIN before it
+         redacts start→END. The key pair is no longer a simple `_PATTERNS` entry.
+      2. **`redacted: N` was the wrong number** (it counted table state: `text like
+         '%[redacted:%'`, which missed the unmarked url-credential rows and re-reported on a
+         no-change rescan). Fix: the url-credential replacement is now
+         `\1:[redacted:url-credential]@` (carries a marker), and `scan_roots`/`scan` return
+         the touched count (a 4th tuple member) that `cmd_scan` prints — a no-change rescan
+         prints `redacted: 0`.
+      3. **numbers** (below, Ember's live build) + a one-sentence shipped size in the README
+         pod section.
+
+      Live (Ember, 349-file project, 197,906 turns, three fresh builds):
+
+      | build | turns | took | bytes on disk |
+      |---|---|---|---|
+      | default (all kinds, no redact) | 197,906 | 13.5 s | 280.5 MB |
+      | all kinds, `redact: true` | 197,906 | 19.3 s | 289.7 MB |
+      | `kinds: [text, thinking]`, `redact: true` | 75,799 | 8.9 s | 120.9 MB |
+
+      So redaction costs ~6 s over 198k rows (Python per row, as designed), and the index
+      we will ship is **121 MB** (not the "well under 100 MB" Ember guessed in note 19),
+      75,799 rows kept. Secret shapes after redaction (counted by SQL): the shipped
+      build (text+thinking) is clean (0 private-key headers, 0 url credentials, 0 JWTs,
+      0 vendor tokens); the all-kinds redacted build after item 1 reports **0 private-key
+      headers and 0 END lines** (it was 40/37 before). Recall on the shipped build still
+      anchors (the SSO-reauth question returns the right sessions).
+
+      Commit shape (documented deviation): items 1+2 share `redact.py` and `scan.py`, so
+      they are one commit; item 3 (README + STATUS) is the next. Ember's note 20 is
+      committed alongside the first. 129 tests pass.
 
 ## left (for increment two / Ember's call)
 - **Accept the no-`raw` trade-off** (note 17 item 4): the db no longer stores the whole line;
