@@ -44,20 +44,26 @@ takes a few flags to narrow that:
 ```bash
 daffyne recall "kafka migration"              # every word must appear (AND)
 daffyne recall "\"request coalescing\""        # an exact phrase (quoted)
-daffyne recall "kafka" --role user            # only what people typed
+daffyne recall "kafka" --role user --kind text # what people typed
+daffyne recall "coalescing" --kind tool_result # one content kind (comma-separated)
 daffyne recall "coalescing" --since 2026-06-01 --until 2026-12-31
 daffyne recall "coalescing" --source pi       # one transcript source
 daffyne recall "coalescing" --project gojira  # one project (substring)
 daffyne recall "coalescing" --limit 5 --json  # machine-readable output
 daffyne recall "coalescing" --sort newest     # score (default) | newest | oldest
+daffyne show FILE:LINE                        # open the transcript a hit points at
 ```
 
 A multi-word query matches rows containing **every** word (so `growth coalescing`
 finds a row with both, even far apart); wrap a phrase in double quotes to require
-the words adjacent. `--role user` is the usual way to see only what people typed,
-since the default includes the model's thinking and tool traffic. `--sort newest`
-or `oldest` lists the matches in time order (the default `score` is BM25 rank,
-best for a machine reader).
+the words adjacent. `--role user` alone is not quite "what people typed": in Claude
+Code transcripts the user's role also holds **tool results**, so pair it with
+`--kind text` (`--role user --kind text`) to see only human messages. `--kind`
+filters by content kind (`text|thinking|tool_use|tool_result|image|other`,
+comma-separated). `--sort newest` or `oldest` lists the matches in time order
+(the default `score` is BM25 rank, best for a machine reader). Every hit prints
+`ts  source  project  role/kind  excerpt  file:line`; pass that `file:line` to
+`daffyne show` to read the original transcript line the hit was taken from.
 
 ## Performance
 
@@ -78,6 +84,34 @@ to 34–47 s (a ~2x speedup; the spread is machine load, measured 34 s on an idl
 machine and 47 s on a busier one) but did not reach the < 30 s bar. Per the acceptance
 agreement, **criterion 10 is accepted as documented**: the measured rebuild time is
 this section, and the no-change / recall / status latencies all clear their bars.
+
+**After a schema change, rebuild from a fresh db file.** `--rebuild` clears and
+re-indexes in place, but it does **not** shrink the file (DuckDB does not return the
+freed space to disk). When the on-disk size of the index surprises you after a
+schema change — e.g. a dropped column — delete `~/.daffyne/daffyne.duckdb` and run
+`daffyne scan --rebuild`; that is the only way the file returns to its true size.
+(Dropping the `raw` column this way took a built index from ~6.6 GiB to ~777 MiB.)
+
+## Configuration
+
+`~/.daffyne/config.yaml` (created by the first `scan` with defaults) holds the scan
+roots, the db path, the batch size, and `skip_events`:
+
+```yaml
+roots:
+  claude-code: [/home/shaz/.claude/projects]
+  pi: [/home/shaz/.pi/agent/sessions]
+db: /home/shaz/.daffyne/daffyne.duckdb
+batch: 256
+skip_events: [progress, queue-operation, ...]   # event types not to index at all
+```
+
+`skip_events` is a list of transcript event `type`s to skip entirely (they are read
+but not stored, so they add no searchable text). The shipped default is the verified
+dead families (progress, queue-operation, attachment, file-history-snapshot, … — the
+ones with no user-typed words). Set it to `[]` to index **everything**, or to a
+shorter list to keep a family you actually search. An existing config keeps whatever
+it already had; only a fresh config gets the new default.
 
 ## Using Daffyne from techne
 
