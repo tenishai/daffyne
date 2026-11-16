@@ -32,9 +32,18 @@ def _build() -> None:
     # truncation logic, note 20 item 1), NOT by a simple pattern here.
     # url-credential: keep scheme + user, redact the password only. The value
     # carries a marker (note 20 item 2) so the `redacted: N` counter sees it — a
-    # bare `***` would be a redaction that no count can find.
+    # bare `***` would be a redaction that no count can find. The (?<!…) lookbehind
+    # makes the scheme matchable only at the START of a run of scheme chars: without
+    # it the engine tries an attempt at every position of a long lowercase/digit run
+    # (a hex dump, a base64 segment, a minified blob), consumes to the run's end,
+    # fails to find ://, and advances one char — quadratic in run length (note 24
+    # item 1: a 1,700-char run cost 0.64 s per 500 searches; a 100 KB hex row took
+    # 2.5 s; the fix brings it to O(run)). The lookbehind, unlike \b, still redacts
+    # foo_postgres://… (an underscore is a word char, so \b would not fire there).
+    # One accepted divergence: a digit glued to the scheme (9postgres://u:p@h) is no
+    # longer matched — no URL looks like that.
     _PATTERNS.append(("url-credential",
-                      re.compile(r"([a-z][a-z0-9+.\-]*://[^/\s:@]+):([^@\s]+)@"),
+                      re.compile(r"(?<![a-z0-9+.\-])([a-z][a-z0-9+.\-]*://[^/\s:@]+):([^@\s]+)@"),
                       r"\1:[redacted:url-credential]@"))
     # jwt
     _PATTERNS.append(("jwt",

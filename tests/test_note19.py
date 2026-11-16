@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from pathlib import Path
 
 import duckdb
@@ -146,6 +147,29 @@ def test_redact_url_keeps_user():
     out = redact("connect via postgres://alice:s3cr3tP4ss!@db.internal:5432/app")
     assert "postgres://alice:[redacted:url-credential]@db.internal:5432/app" in out
     assert "s3cr3tP4ss!" not in out
+
+
+def test_url_credential_pattern_is_not_quadratic():
+    # note 24 item 1: the url-credential pattern `([a-z][a-z0-9+.\-]*://…)` used to
+    # start an attempt at every position of a long lowercase/digit run, making it
+    # quadratic in the run length — a 100 KB row of lowercase hex took ~2.5 s to
+    # `redact()` (no credential in it). The (?<![a-z0-9+.\-]) lookbehind makes the
+    # scheme matchable only at a run's start, so it is O(run). This asserts a 100 KB
+    # hex row redacts in well under a second (budget 50 ms). Fails at efa01d2.
+    big = "0123456789abcdef" * 6250  # 100 KB of lowercase hex, no credential
+    assert len(big) == 100_000
+    t = time.perf_counter()
+    out = redact("see output:\n" + big)
+    assert time.perf_counter() - t < 0.05, "url-credential regex is quadratic on long runs"
+    assert out.endswith(big)  # nothing in it was a secret; it must be untouched
+
+
+def test_url_credential_glued_digit_divergence():
+    # the one accepted divergence of the lookbehind: a digit glued to the scheme
+    # (9postgres://u:p@h) is no longer matched (no URL looks like that). Real URLs,
+    # including one preceded by an underscore, still redact.
+    assert "9postgres://u:[redacted:url-credential]@h" not in redact("x=9postgres://u:p@h")
+    assert "foo_postgres://u:[redacted:url-credential]@h" in redact("foo_postgres://u:p@h")
 
 
 # ---- note 20 item 1: a private key whose END is not in the row ----------------
@@ -321,12 +345,14 @@ def test_defaults_have_kinds_all_and_redact_off():
 #
 # Measured on this machine (duckdb 1.2.2), 12 files x 500 rows of ~1.9 KB:
 #   old 98aae6d: redact ON -> 15 total / 10 used / 5 free ; redact OFF -> 9 / 9 / 0
-#   new:         redact ON ->  8 total / 8 used / 0 free ; redact OFF -> 8 / 8 / 0
+#   new:         redact ON ->  9 total /  9 used / 0 free ; redact OFF -> 9 / 9 / 0
 # So the assertion below FAILS against 98aae6d (5 != 0) and passes on this commit.
 # (The smallest corpus that diverges here is ~10 x 500; a little extra is kept for margin.)
-# Timing: this is the O(N) Python read of ~12 MB of text; ~2-3 s on Ember's machine
-# (her 30k rows took 12.5 s), slower on this box. The suite budget (make check < 5 s)
-# is as measured under Ember's invocation.
+# Timing (note 24 item 1): the cost was NOT the O(N) read — it was the url-credential
+# regex, quadratic in the length of a long lowercase/digit run (the test's 1,700 p's).
+# The (?<![a-z0-9+.\-]) lookbehind fix (redact.py) makes it O(run); with it the two
+# builds here take ~1.8 s (the rest is mostly the 6,000 single-row update _bulk
+# executes). make check should land near 4 s under Ember's invocation.
 # --------------------------------------------------------------------------- #
 
 def _free_blocks(tmp_path: Path, files_parent: Path, red: bool) -> int:
