@@ -193,6 +193,43 @@ def test_redact_extra():
     assert "[redacted:extra]" in out
 
 
+# ---- note 21 item 1: the assignment class redacts credentials, not names -------
+
+def test_assignment_identifiers_left_in_place():
+    # the base index showed 5,330 of these: K8s Secret names, hostnames, file paths
+    # following `secret:`/`token:`/`password:`. None look like credentials, so the
+    # narrowed rule (note 21 item 1) leaves them untouched.
+    cases = [
+        "secret: gojira-github-app",
+        "token: GOJIRA_GITHUB_TOKEN",
+        "password: /etc/kobo/pr-app.pem",
+        "token: kobo-cabal-token",
+    ]
+    for c in cases:
+        assert redact(c) == c, f"{c!r} should be untouched"
+
+
+def test_assignment_credentials_still_redacted():
+    # mixed-case letters+digits with no `.`/`/` (and not all-caps) look like a
+    # credential and are redacted.
+    out1 = redact("password: s3cr3tP4ss9x7q2w1e")
+    assert "[redacted:assignment]" in out1
+    assert "s3cr3tP4ss9x7q2w1e" not in out1
+    out2 = redact("api_key = 9f8e7d6c5b4a3F2E1D0C")
+    assert "[redacted:assignment]" in out2
+    assert "9f8e7d6c5b4a3F2E1D0C" not in out2
+
+
+def test_assignment_vendor_token_wins_first():
+    # a real github token after `token:` is caught by the github-token class (which
+    # runs before assignment), not the assignment class — both leave it redacted,
+    # but the class marker is github-token.
+    out = redact("token: ghp_" + "a1B2" * 12)
+    assert "[redacted:github-token]" in out
+    assert "[redacted:assignment]" not in out
+    assert "ghp_" not in out
+
+
 # ---- note 20 item 2: redacted: N reports the RUN, not the table state ----------
 
 def test_redact_count_is_the_run_not_the_table(tmp_path):

@@ -56,11 +56,11 @@ def _build() -> None:
     _PATTERNS.append(("openai-style",
                       re.compile(r"\bsk-[A-Za-z0-9]{20,}\b"),
                       "[redacted:openai-style]"))
-    # k=v assignment: redact the value only, keep the key name and the `=`.
-    _PATTERNS.append(("assignment",
-                      re.compile(r"((?:token|secret|password|passwd|api_key|apikey)\s*[:=]\s*[\"']?)"
-                                 r"([A-Za-z0-9/+_.\-]{16,})"),
-                      r"\1[redacted:assignment]"))
+    # assignment is handled by _redact_assignment (note 21 item 1: it must redact
+    # only values that look like credentials, not the identifiers that follow
+    # `secret:`/`token:`/`password:`) — NOT by a simple pattern here. The vendor
+    # token classes above run before it, so a real `ghp_…` after `token:` is still
+    # caught by its own class.
 
 
 _build()
@@ -70,6 +70,40 @@ _build()
 # pattern misses both, so these drive the dangling-half logic below.
 _KEY_HEADER = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")
 _KEY_FOOTER = re.compile(r"-----END [A-Z ]*PRIVATE KEY-----")
+
+# k=v assignment (note 21 item 1): capture key + value, then decide per-match.
+_ASSIGN = re.compile(r"((?:token|secret|password|passwd|api_key|apikey)\s*[:=]\s*[\"']?)"
+                     r"([A-Za-z0-9/+_.\-]{16,})")
+_ALL_CAPS = re.compile(r"^[A-Z][A-Z0-9_]+$")
+
+
+def _looks_like_credential(value: str) -> bool:
+    """True when a value after `token`/`secret`/`password`/`api_key` looks like a
+    credential rather than a name (note 21 item 1). The base index showed the old
+    blanket rule redacted 5,330 K8s-Secret/hostname/file names for ~1 real token,
+    so a value only counts as a credential when it:
+      - has at least one digit AND at least one letter (names are all one);
+      - contains no `.` or `/` (hostnames, paths, and dotted Secret names);
+      - is not ALL_CAPS_WITH_UNDERSCORES (an env var NAME like
+        GOJIRA_GITHUB_TOKEN, which the operator may legitimately want to recall).
+    """
+    if re.search(r"\d", value) is None or re.search(r"[A-Za-z]", value) is None:
+        return False
+    if "." in value or "/" in value:
+        return False
+    if _ALL_CAPS.match(value):
+        return False
+    return True
+
+
+def _redact_assignment(text: str) -> str:
+    """Redact k=v values that look like credentials; leave identifiers in place.
+    (note 21 item 1). Runs AFTER the vendor-token patterns, so a real token is
+    already gone by the time this sees it."""
+    def _sub(m: re.Match) -> str:
+        key, value = m.group(1), m.group(2)
+        return f"{key}[redacted:assignment]" if _looks_like_credential(value) else m.group(0)
+    return _ASSIGN.sub(_sub, text)
 
 
 def _redact_private_keys(text: str) -> str:
@@ -113,6 +147,10 @@ def redact(text: str | None, extra: list[str] | None = None) -> str | None:
     for _cls, pat, repl in _PATTERNS:
         if pat.search(out):
             out = pat.sub(repl, out)
+    # assignment last (note 21 item 1): per-value credential test, after the
+    # vendor-token classes have already claimed real tokens.
+    if _ASSIGN.search(out):
+        out = _redact_assignment(out)
     for ex in (extra or []):
         try:
             pat = re.compile(ex)

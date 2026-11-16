@@ -136,9 +136,13 @@ over every row's text at scan time, replacing matches with `[redacted:<class>]`
 password). It covers: private-key blocks, `url://user:password@host`, JWTs, GitHub
 (`gh*_`), Slack (`xox…`), AWS access keys (`AKIA…`), Google (`ya29.`/`AIza`),
 OpenAI-style (`sk-…`), and `token`/`secret`/`password`/`api_key = <value>`
-assignments. It is deliberately NOT a content scanner — it only kills the *shapes*,
-and only when you turn it on, so your local diary stays whole by default. Add your
-own regexes under `redact_extra` (each becomes `[redacted:extra]`).
+assignments. The assignment class is narrow: it redacts a value only when it looks
+like a credential (letters *and* digits, no `.`/`/`, not an ALL_CAPS env-var name), so
+the K8s Secret names, hostnames, and file paths that follow `secret:`/`token:`/
+`password:` — the vocabulary a specialist is asked about — stay in place. It is
+deliberately NOT a content scanner — it only kills the *shapes*, and only when you
+turn it on, so your local diary stays whole by default. Add your own regexes under
+`redact_extra` (each becomes `[redacted:extra]`).
 
 ### Running on a pod (env-configured)
 
