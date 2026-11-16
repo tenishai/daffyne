@@ -7,8 +7,13 @@ _COLS = ("file, line, source, project, role, kind, ts, "
          "substr(text, 1, {ec}) as text")
 
 
-def _term(s: str) -> str:
-    return re.sub(r"[^a-z0-9]+", " ", s.lower()).strip()
+def _esc(s: str) -> str:
+    """note 17 item 6: escape ILIKE wildcards so a literal %, _, or backslash in a
+    term matches itself (unescaped, `team_memory` would also match "team memory",
+    where _ = any one character). The pattern is paired with `escape '\\'` in
+    the query. (The old lowercase/strip _term helper is gone — _split_terms
+    owns query splitting and the ILIKE does the lowercasing.)"""
+    return s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
 def _split_terms(query: str) -> list[str]:
@@ -38,7 +43,7 @@ def _fts_ok(con) -> bool:
         return False
 
 
-def _filters(since, until, source, role, project):
+def _filters(since, until, source, role, project, kind=None):
     where = []
     params: list = []
     if since:
@@ -56,6 +61,12 @@ def _filters(since, until, source, role, project):
     if project:
         where.append("lower(project) like ?")
         params.append(f"%{project.lower()}%")
+    if kind:
+        # note 17 item 3: comma-separated / repeated kinds -> IN (case-insensitive)
+        kinds = [k.strip() for k in kind.split(",") if k.strip()]
+        if kinds:
+            where.append("lower(kind) in (" + ",".join(["?"] * len(kinds)) + ")")
+            params.extend(k.lower() for k in kinds)
     return where, params
 
 
@@ -74,6 +85,7 @@ def recall(con, query: str,
            source: str | None = None,
            role: str | None = None,
            project: str | None = None,
+           kind: str | None = None,
            limit: int = 20,
            excerpt_chars: int = 300,
            sort: str = "score") -> list[dict]:
@@ -83,8 +95,14 @@ def recall(con, query: str,
     `sort` is one of: 'score' (BM25 rank, the default — what techne and the MCP
     tool see), 'newest' (ranked set ordered by ts desc), 'oldest' (ts asc).
     Note 16 item 4.
+
+    `kind` (note 17 item 3): optional content-kind filter, comma-separated
+    ("text" or "text,tool_result"), one of {text, thinking, tool_use,
+    tool_result, image, other}. The default (None) matches every kind. Role=user
+    is NOT "what people typed" — Claude Code records tool results under the user
+    role, so "what people typed" is role=user AND kind=text.
     """
-    where, params = _filters(since, until, source, role, project)
+    where, params = _filters(since, until, source, role, project, kind)
     cols = ["file", "line", "source", "project", "role", "kind", "ts", "text"]
 
     # Ground truth = rows where EVERY query term matches (ILIKE per term, ANDed);
@@ -103,11 +121,11 @@ def recall(con, query: str,
     # NOT actually contain the term, so the index must never be trusted to define
     # the result set — only to RANK the ILIKE-confirmed rows. Note 13, still holds.)
     if len(q_terms) == 1:
-        ilike = "lower(text) ilike ?"
-        ip = [f"%{q_terms[0]}%"]
+        ilike = "lower(text) ilike ? escape '\\'"
+        ip = [f"%{_esc(q_terms[0])}%"]
     else:
-        ilike = "(" + " and ".join(["lower(text) ilike ?"] * len(q_terms)) + ")"
-        ip = [f"%{t}%" for t in q_terms]
+        ilike = ("(" + " and ".join(["lower(text) ilike ? escape '\\'"] * len(q_terms)) + ")")
+        ip = [f"%{_esc(t)}%" for t in q_terms]
     w, p = _where(ilike, ip)
     all_sql = f"select turn_id, {_COLS.format(ec=excerpt_chars)} from turns{w}"
     all_rows = con.execute(all_sql, list(p)).fetchall()

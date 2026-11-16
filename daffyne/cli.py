@@ -5,6 +5,7 @@ import argparse
 import json
 import logging
 import sys
+from pathlib import Path
 
 import duckdb
 
@@ -55,7 +56,7 @@ def cmd_recall(cfg, args) -> int:
     rows = do_recall(
         con, args.query,
         since=args.since, until=args.until, source=args.source,
-        role=args.role, project=args.project,
+        role=args.role, project=args.project, kind=args.kind,
         limit=args.limit, excerpt_chars=cfg.excerpt_chars,
         sort=args.sort,
     )
@@ -66,8 +67,17 @@ def cmd_recall(cfg, args) -> int:
     for r in rows:
         rk = f"{r['role'] or '-'}/{r['kind']}"
         proj = r["project"] or "-"
-        print(f"{r['ts']}  {r['source']}  {proj}  {rk}  {r['text']}  {r['file']}:{r['line']}")
+        print(f"{r['ts']}  {r['source']}  {proj}  {rk}  "
+              f"{_flatten(r['text'])}  {r['file']}:{r['line']}")
     return 0
+
+
+def _flatten(s: str | None) -> str:
+    # note 17 item 5: collapse whitespace runs (incl. newlines) in an excerpt to a
+    # single space so one turn prints on one line (tool results carry newlines, which
+    # otherwise wrap a row over a dozen lines). --json output is untouched.
+    import re
+    return re.sub(r"\s+", " ", s or "").strip()
 
 
 def cmd_sql(cfg, args) -> int:
@@ -128,6 +138,40 @@ def cmd_mcp(cfg, args) -> int:
     return 0
 
 
+def cmd_show(cfg, args) -> int:
+    # note 17 item 4: `daffyne show FILE:LINE` opens the transcript a recall row
+    # points at and prints that line's JSON — the anchor, one command away, now
+    # that the turns table no longer carries a raw column. Exit 2 if the file or
+    # line is missing (a human should notice an unopenable anchor).
+    spec = args.file_line
+    if ":" not in spec:
+        print(f"expected FILE:LINE, got {spec!r}", file=sys.stderr)
+        return 2
+    path_s, _, line_s = spec.rpartition(":")
+    try:
+        line = int(line_s)
+    except ValueError:
+        print(f"expected FILE:LINE, got {spec!r} (line is not an integer)",
+              file=sys.stderr)
+        return 2
+    path = Path(path_s).expanduser()
+    if not path.is_file():
+        print(f"no such transcript file: {path}", file=sys.stderr)
+        return 2
+    with path.open() as fh:
+        for i, ln in enumerate(fh, start=1):
+            if i == line:
+                if not ln.strip():
+                    print(f"{path}:{line} is blank", file=sys.stderr)
+                    return 2
+                print(ln.rstrip("\n"))
+                return 0
+            if i > line:
+                break
+    print(f"line {line} not in {path} (file has fewer lines)", file=sys.stderr)
+    return 2
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="daffyne")
     p.add_argument("--config", default=None,
@@ -146,6 +190,9 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--until")
     sp.add_argument("--source")
     sp.add_argument("--role")
+    sp.add_argument("--kind",
+                    help="filter by content kind (text|thinking|tool_use|tool_result|"
+                         "image|other), comma-separated")
     sp.add_argument("--project")
     sp.add_argument("--limit", type=int, default=20)
     sp.add_argument("--sort", choices=["score", "newest", "oldest"], default="score",
@@ -156,6 +203,12 @@ def build_parser() -> argparse.ArgumentParser:
     sp = sub.add_parser("sql")
     sp.add_argument("query")
     sp.set_defaults(func=cmd_sql)
+
+    sp = sub.add_parser("show",
+                        help="print one transcript line's JSON (the anchor a recall row points at)")
+    sp.add_argument("file_line",
+                    help="FILE:LINE exactly as a recall row prints (e.g. /path/sess.jsonl:42)")
+    sp.set_defaults(func=cmd_show)
 
     sp = sub.add_parser("status")
     sp.set_defaults(func=cmd_status)

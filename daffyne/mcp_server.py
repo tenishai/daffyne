@@ -22,6 +22,14 @@ TOOLS = [
                 "since": {"type": "string"},
                 "until": {"type": "string"},
                 "source": {"type": "string"},
+                "role": {"type": "string",
+                         "description": "filter by role (user|assistant|tool)"},
+                "project": {"type": "string",
+                            "description": "filter by project (substring)"},
+                "kind": {"type": "string",
+                         "description": ("filter by content kind "
+                                         "(text|thinking|tool_use|tool_result|image|other), "
+                                         "comma-separated; default matches all")},
                 "limit": {"type": "integer"},
                 "sort": {"type": "string",
                          "enum": ["score", "newest", "oldest"],
@@ -60,7 +68,8 @@ def _handle(cfg: Config, method: str, params: dict, req_id):
                 rows = do_recall(
                     con, args["query"],
                     since=args.get("since"), until=args.get("until"),
-                    source=args.get("source"),
+                    source=args.get("source"), role=args.get("role"),
+                    project=args.get("project"), kind=args.get("kind"),
                     limit=args.get("limit", 20),
                     excerpt_chars=cfg.excerpt_chars,
                     sort=args.get("sort", "score"),
