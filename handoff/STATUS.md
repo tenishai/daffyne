@@ -180,6 +180,42 @@ Only `queue-operation` holds any content, and most of even that is boilerplate.
 
       Ember will re-run the shape table on the 349-file project; she expects the match count
       to fall from 5,870 to a few dozen. 132 tests pass, ruff clean.
+- [x] **note 22** (Q, 2026-11-16) — Ember accepted note 21 live (all-kinds `redacted:` 831
+      was 3,562; assignment markers 1 was 5,867; 144 rows read `secret:`/`token:` names as
+      typed; secret shapes 0) and found one artifact-shape problem. One item + a test
+      (tests/test_note19.py, +1 -> 133):
+      1. **the redaction pass leaves ~40 % of the all-kinds file as dead free blocks.** The
+         post-insert `update turns set text=? where turn_id=?` loop in `_redact_turns` rewrites
+         each touched row group; the old version becomes a free block and DuckDB never shrinks a
+         file in place (391.7 MB redacted vs 280.5 MB unredacted; 1,494 blocks, 662 free; CHECKPOINT
+         does not reclaim). Fix: redact BEFORE the rows reach `turns`. The staged and per-file full
+         paths both build a `_bulk` temp table then insert once — redaction now runs on that temp
+         table (`_redact_bulk`, column-agnostic: introspects `_bulk`, redacts the `text` column,
+         writes it back) between its build and the single insert; the per-row append path redacts its
+         Python batch (`_redact_rows`) before `_insert_rows`. One `redact()` implementation stays;
+         the touched count is still the run's count; **`turns` is never updated by redaction**.
+         `_redact_turns` deleted.
+      2. **test** `test_redact_leaves_no_dead_blocks`: scan a corpus with `redact:true` and assert its
+         free blocks equal a no-redact scan of the same corpus (the invariant: redaction introduces no
+         dead blocks). Local-scale caveat (below): on this machine's duckdb 1.2.2 the old loop did not
+         reproduce the dead blocks at runnable sizes, so this is the invariant-encoding, not a local
+         failing negative; Ember's live rerun is the confirmation.
+
+      **Local-scale caveat on the dead blocks (reported honestly, per AGENTS.md "say I don't know"):**
+      I probed the old `98aae6d` vs the new code scanning the same synthetic corpus at 100 / 400 / 800 /
+      1500 files. At every size the OLD and NEW free-block counts were IDENTICAL (delta 0 / -1 / +1 —
+      allocator noise; even the OLD redacted build showed 0 free blocks at ≤1500 files here). The 40 %
+      / 662-free-blocks Ember saw is a scale + allocator effect specific to her live 198k-row build that
+      I could not reproduce on this machine's duckdb 1.2.2 at sizes the suite can run. So the free-blocks
+      test encodes the invariant (passes here on both commits) rather than being a local failing negative;
+      the fix is verified by the architecture (no `update turns` from redaction — `_redact_turns` is gone)
+      and by Ember's live rerun (all-kinds redacted file should land within a few percent of the
+      unredacted 280.5 MB). The all-kinds and shipped bytes after the fix go in the rerun; I report whatever
+      the local build shows (below, local: no meaningful divergence at runnable scale).
+
+      Perf: redaction is O(N) Python either way (read + regex + write-back), so the pre-insert temp-table
+      redaction costs the same as the old post-insert update (measured ~13 s for 30k padded rows, old vs
+      new within noise) — no regression. 133 tests pass, ruff clean.
 
 ## left (for increment two / Ember's call)
 - techne wiring (Claude Code's techne MCP + the `recall.allowed_sources` line in
@@ -205,5 +241,7 @@ here, note 21 item 2.)
   second pass). Dropped as an open question (note 21 item 2).
 
 ## done
-- Increment One closed + validated. Increment Two techne carry-overs + notes 15–21 landed.
-  make check green (132 tests), ruff clean. Every new test fails against the previous commit.
+- Increment One closed + validated. Increment Two techne carry-overs + notes 15–22 landed.
+  make check green (133 tests), ruff clean. Every new test fails against the previous commit
+  (note 22's free-blocks test is the invariant-encoding; its local negative is reported as a
+  caveat, see the note-22 entry).
