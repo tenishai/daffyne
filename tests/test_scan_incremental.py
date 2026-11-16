@@ -74,7 +74,7 @@ def test_new_file_is_indexed(con, pi_file):
 
 
 def test_new_file_index_file_indexes_everything(con, pi_file):
-    n = index_file(con, "pi", pi_file)
+    n, _red = index_file(con, "pi", pi_file)
     assert n == 2  # session header + one message
 
 
@@ -83,7 +83,7 @@ def test_append_indexes_only_new_lines(con, pi_file):
     with pi_file.open("a") as f:
         f.write(PI_LINE + "\n")
     time.sleep(0.01)
-    n = index_file(con, "pi", pi_file)  # returns rows added
+    n, _red = index_file(con, "pi", pi_file)  # returns (rows added, redacted)
     assert n == 1
     rows = con.execute("select line, text from turns order by line").fetchall()
     assert rows[-1] == (3, "appended turn quokka")
@@ -98,7 +98,7 @@ def test_reindex_replaces_rows(con, pi_file):
         '{"type":"session","id":"abc","timestamp":"2026-11-11T00:00:00.000Z","cwd":"/w","version":3}\n'
     )
     time.sleep(0.02)
-    n = index_file(con, "pi", pi_file)
+    n, _red = index_file(con, "pi", pi_file)
     # reindex replaced the old rows; only the header remains
     assert con.execute("select count(*) from turns").fetchone()[0] == 1
     assert n == 1

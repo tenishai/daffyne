@@ -300,3 +300,58 @@ def test_defaults_have_kinds_all_and_redact_off():
                                       "tool_result", "image", "other"}
     assert DEFAULTS["redact"] is False
     assert DEFAULTS["redact_extra"] == []
+
+
+# --------------------------------------------------------------------------- #
+# note 22 item 1: the redaction pass must not leave dead blocks in the file.
+# It redacts on the _bulk temp table BEFORE the rows reach `turns`, so `turns`
+# is never UPDATEd by redaction (the old post-insert update loop rewrote row
+# groups and left free blocks DuckDB never reclaims — 40 % of the live
+# all-kinds build). Invariant: a redacted build has the same free blocks as an
+# unredacted build of the same rows.
+#
+# Local-scale caveat (reported in 22-from-q.md): on this machine's duckdb 1.2.2
+# the old update-loop did NOT reproduce the dead blocks at the fixture sizes we
+# can run (probed 100-1500 files; the free-block delta stayed 0/-1/+1, noise).
+# So this assertion encodes the invariant (it passes here on both commits) rather
+# than being a failing negative; the definitive negative is Ember's live rerun of
+# the 349-file project, where the all-kinds redacted file should land within a few
+# percent of the unredacted one. The assertion is the right guard to keep either
+# way: if a future change re-introduces a post-insert `update turns`, this is the
+# test that should catch it.
+# --------------------------------------------------------------------------- #
+
+def _free_blocks(tmp_path: Path, files_parent: Path, red: bool) -> int:
+    con = duckdb.connect(str(tmp_path / ("red.duckdb" if red else "no.duckdb")))
+    con.execute("LOAD fts")
+    con.execute(SCHEMA)
+    scan_roots(con, {"claude-code": [files_parent]}, redact=red)
+    con.execute("checkpoint")
+    free = int(con.execute(
+        "select * from pragma_database_size()").fetchone()[5])  # blocks_free
+    con.close()
+    return free
+
+
+def test_redact_leaves_no_dead_blocks(tmp_path):
+    # a real-sized corpus: enough rows that the table spans several blocks. Each
+    # row carries a github token (so redaction actually changes a large fraction
+    # of the rows), padded so the file is non-trivial.
+    root = tmp_path / "root"
+    root.mkdir()
+    for k in range(100):
+        lines = [
+            '{"type":"user","message":{"role":"user","content":[{"type":"text","text":"%s"}]},'
+            '"timestamp":"2026-11-11T00:00:00.000Z","sessionId":"s%d","cwd":"/w"}'
+            % ("pad " * 30 + "token: ghp_" + "x" * 60 + str(i) + " fill" * 30, k)
+            for i in range(100)
+        ]
+        (root / (f"s{k}.jsonl")).write_text("\n".join(lines) + "\n")
+    free_red = _free_blocks(tmp_path, root, red=True)
+    free_no = _free_blocks(tmp_path, root, red=False)
+    # the redaction pass must not introduce dead blocks: a redacted build has the
+    # same free-block count as the unredacted build of the same rows.
+    assert free_red == free_no, (
+        f"redacted build left {free_red} free blocks vs {free_no} unredacted — "
+        "the redaction pass rewrote `turns` (it must redact on the staged rows "
+        "before the insert, never update `turns`)")

@@ -573,10 +573,13 @@ def _next_turn_id(con) -> int:
 
 
 def _bulk_insert(con, source: str, path: Path, session_cwd: str | None = None,
-                 skip: list[str] | None = None, kinds: list[str] | None = None) -> int:
+                 skip: list[str] | None = None, kinds: list[str] | None = None,
+                 redact: bool = False, redact_extra: list[str] | None = None) -> tuple[int, int]:
     """Flatten one whole file in DuckDB and insert the turn rows in a single
-    statement. Returns the number of rows added. Falls back to the per-row Python
-    path if the bulk query fails (e.g. a line read_json_auto can't parse)."""
+    statement. Returns (rows_added, redacted). Falls back to the per-row Python
+    path if the bulk query fails (e.g. a line read_json_auto can't parse). When
+    `redact` is on the rows are redacted on the `_bulk` temp table BEFORE the
+    insert (note 22 item 1), so `turns` is never updated by the redaction pass."""
     file = str(path)
     sel = _bulk_select(source, skip=skip, kinds=kinds)
     cols = ", ".join(_BULK_OUT_COLS)
@@ -606,7 +609,8 @@ def _bulk_insert(con, source: str, path: Path, session_cwd: str | None = None,
         n = con.execute("select count(*) from _bulk").fetchone()[0]
         if n == 0:
             con.execute("drop table _bulk")
-            return 0
+            return 0, 0
+        red = _redact_bulk(con, redact_extra) if redact else 0
         con.execute(
             "insert into turns (turn_id, source, file, " + cols + ") "
             "select (select coalesce(max(turn_id),0) from turns) "
@@ -615,7 +619,7 @@ def _bulk_insert(con, source: str, path: Path, session_cwd: str | None = None,
             [source, file])
         con.execute("drop table _bulk")
         _fix_nul_text(con, source, [path])
-        return int(n)
+        return int(n), red
     except Exception as e:
         log.warning("bulk insert failed for %s (%s); falling back to per-row",
                     file, str(e).splitlines()[0][:80])
@@ -631,9 +635,10 @@ def _bulk_insert(con, source: str, path: Path, session_cwd: str | None = None,
         ]
         rows = _skip_rows(rows, skip)
         rows = _kinds_rows(rows, kinds)
+        red = _redact_rows(rows, redact, redact_extra) if redact else 0
         if rows:
             _insert_rows(con, rows, _next_turn_id(con))
-        return len(rows)
+        return len(rows), red
 
 
 def _skip_rows(rows: list[dict], skip: list[str] | None) -> list[dict]:
@@ -658,7 +663,9 @@ def _kinds_rows(rows: list[dict], kinds: list[str] | None) -> list[dict]:
 def _bulk_insert_staged(con, source: str, files: list[Path],
                         session_cwd_map: dict[str, str | None] | None = None,
                         skip: list[str] | None = None,
-                        kinds: list[str] | None = None) -> dict[str, int]:
+                        kinds: list[str] | None = None,
+                        redact: bool = False,
+                        redact_extra: list[str] | None = None) -> tuple[dict[str, int], int]:
     """Flatten a BATCH of files in one pass: read each file with the cheap, order-safe
     single-file read_json_auto (line numbers assigned per file via row_number() over (),
     proven deterministic), stage (file, ln, ev) rows, then run ONE flatten query over
@@ -676,7 +683,7 @@ def _bulk_insert_staged(con, source: str, files: list[Path],
     backfill CTE is keyed by (file, ln) so it stays file-local across the batch.
     """
     if not files:
-        return {}
+        return {}, 0
     session_cwd_map = session_cwd_map or {}
     cols = ", ".join(_BULK_OUT_COLS)
     if source == "claude-code":
@@ -703,7 +710,7 @@ def _bulk_insert_staged(con, source: str, files: list[Path],
                         str(e).splitlines()[0][:80])
     if not stage_ok:
         con.execute("drop table _stage")
-        return {}
+        return {}, 0
 
     # 2) ONE flatten over the staged rows. base = the staging table (carries file,
     # ln, ev). idx carries file/ln through the block expansion. For claude the
@@ -776,13 +783,18 @@ def _bulk_insert_staged(con, source: str, files: list[Path],
                 counts[fr] = int(c)
         n = con.execute("select count(*) from _bulk").fetchone()[0]
         if n > 0:
+            red = _redact_bulk(con, redact_extra) if redact else 0
             con.execute(
                 "insert into turns (turn_id, source, file, " + cols + ") "
                 "select (select coalesce(max(turn_id),0) from turns) "
                 "+ row_number() over () as turn_id, ?, file, " + cols + " from _bulk",
                 [source])
+        else:
+            red = 0
         con.execute("drop table _bulk")
+        con.execute("drop table _stage")
         _fix_nul_text(con, source, stage_ok)
+        return counts, red
     except Exception as e:
         log.warning("staged flatten failed for %d files (%s); per-file fallback",
                     len(stage_ok), str(e).splitlines()[0][:80])
@@ -791,13 +803,17 @@ def _bulk_insert_staged(con, source: str, files: list[Path],
         except Exception:
             pass
         counts = {}
+        red = 0
         for f in stage_ok:
             cwd = session_cwd_map.get(str(f.resolve()),
                                       _pi_header_cwd(f) if source == "pi" else None)
-            counts[str(f.resolve())] = _bulk_insert(con, source, f, session_cwd=cwd,
-                                                    skip=skip, kinds=kinds)
-    con.execute("drop table _stage")
-    return counts
+            c, r = _bulk_insert(con, source, f, session_cwd=cwd,
+                                skip=skip, kinds=kinds, redact=redact,
+                                redact_extra=redact_extra)
+            counts[str(f.resolve())] = c
+            red += r
+        con.execute("drop table _stage")
+        return counts, red
 
 
 def _insert_rows(con, rows: list[dict], start_id: int) -> None:
@@ -810,25 +826,59 @@ def _insert_rows(con, rows: list[dict], start_id: int) -> None:
         )
 
 
-def _redact_turns(con, files: list[str], redact_extra: list[str] | None = None) -> int:
-    """Apply the redaction pass to the turns of `files` in place (note 19 item 2).
-    One Python implementation (daffyne/redact.redact) over every row's text; each
-    changed row is UPDATEd. Returns the number of rows touched. This is the single
-    redaction implementation used by both the bulk and per-row paths (Ember's
-    'one implementation, on the staged text column after the insert')."""
+def _redact_rows(rows: list[dict], redact: bool, redact_extra: list[str] | None) -> int:
+    """Redact the `text` of a Python list of row dicts IN PLACE (the per-row
+    append path, note 22 item 1). One implementation (daffyne/redact.redact);
+    returns the number of rows changed. Mutates `rows` so the subsequent
+    `_insert_rows` writes the redacted text — `turns` is never updated after.
+    `redact` is accepted for a uniform call site (the caller guards on it)."""
     from . import redact as _r
-    if not files:
-        return 0
     touched = 0
-    for fr in files:
-        rows = con.execute(
-            "select turn_id, text from turns where file = ? and text is not null",
-            [fr]).fetchall()
-        for tid, text in rows:
-            new = _r.redact(text, redact_extra)
-            if new != text:
-                con.execute("update turns set text = ? where turn_id = ?", [new, tid])
+    for r in rows:
+        t = r.get("text")
+        if t is not None:
+            nt = _r.redact(t, redact_extra)
+            if nt != t:
+                r["text"] = nt
                 touched += 1
+    return touched
+
+
+def _redact_bulk(con, redact_extra: list[str] | None = None) -> int:
+    """Redact the `text` column of the current `_bulk` temp table IN PLACE, before
+    the rows are inserted into `turns` (note 22 item 1). One Python implementation
+    (daffyne/redact.redact) over every staged row's text. Returns the number of
+    rows changed. Column-agnostic: it introspects `_bulk` (which differs between
+    the per-file and staged paths — the staged one carries a `file` column), so it
+    works on both. Because the redaction happens on the temp table BEFORE the
+    single insert into `turns`, the real table is never UPDATEd by the redaction
+    pass — no row-group rewrites, no dead free blocks (note 22 item 1: the old
+    `update turns set text=...` loop left ~40 % of the file as holes)."""
+    from . import redact as _r
+    info = con.execute("pragma table_info(_bulk)").fetchall()
+    names = [r[1] for r in info]
+    types = [r[2] for r in info]
+    if "text" not in names:
+        return 0
+    tn = names.index("text")
+    rows = con.execute("select * from _bulk").fetchall()
+    new_rows = []
+    touched = 0
+    for row in rows:
+        row = list(row)
+        t = row[tn]
+        if t is not None:
+            nt = _r.redact(t, redact_extra)
+            if nt != t:
+                row[tn] = nt
+                touched += 1
+        new_rows.append(row)
+    if touched:
+        con.execute("drop table _bulk")
+        con.execute("create or replace temporary table _bulk ("
+                    + ", ".join(f"{n} {t}" for n, t in zip(names, types)) + ")")
+        con.executemany("insert into _bulk values (" + ",".join("?" * len(names)) + ")",
+                        new_rows)
     return touched
 
 
@@ -861,8 +911,11 @@ def decide(st: os.stat_result, prev: dict | None) -> str:
 
 
 def index_file(con, source: str, path: Path, skip: list[str] | None = None,
-               kinds: list[str] | None = None) -> int:
-    """Index one transcript per the incremental rules. Returns rows added."""
+               kinds: list[str] | None = None, redact: bool = False,
+               redact_extra: list[str] | None = None) -> tuple[int, int]:
+    """Index one transcript per the incremental rules. Returns (rows_added,
+    redacted). Redaction happens on the staged rows BEFORE the insert (note 22
+    item 1), never as an update on `turns`."""
     st = path.stat()
     file = str(path.resolve())
     row = con.execute(
@@ -872,15 +925,17 @@ def index_file(con, source: str, path: Path, skip: list[str] | None = None,
     d = decide(st, prev)
     log.debug("%s -> %s", file, d)
     if d == "skip":
-        return 0
+        return 0, 0
 
     session_cwd = _pi_header_cwd(path) if source == "pi" else None
     if d in ("index", "reindex"):
         if d == "reindex":
             con.execute("delete from turns where file = ?", [file])
-        # full-file bulk load: one DuckDB round-trip per file
-        n = _bulk_insert(con, source, path, session_cwd=session_cwd,
-                         skip=skip, kinds=kinds)
+        # full-file bulk load: one DuckDB round-trip per file (redaction is on the
+        # staged _bulk table, inside _bulk_insert)
+        n, red = _bulk_insert(con, source, path, session_cwd=session_cwd,
+                              skip=skip, kinds=kinds, redact=redact,
+                              redact_extra=redact_extra)
     else:  # append: only the new lines, per-row (append is rare and small)
         events = _read_lines(path, after=int(prev["lines"]))
         rows = [
@@ -891,12 +946,13 @@ def index_file(con, source: str, path: Path, skip: list[str] | None = None,
         rows = _skip_rows(rows, skip)
         rows = _kinds_rows(rows, kinds)
         n = len(rows)
+        red = _redact_rows(rows, redact, redact_extra) if redact else 0
         if rows:
             _insert_rows(con, rows, _next_turn_id(con))
     with path.open() as f:
         lines = sum(1 for _ in f)
     _upsert_file(con, file, source, st.st_mtime, st.st_size, lines)
-    return n
+    return n, red
 
 
 def scan_roots(con, roots: dict[str, list], rebuild: bool = False,
@@ -939,12 +995,17 @@ def scan_roots(con, roots: dict[str, list], rebuild: bool = False,
                     continue
                 changed += 1
                 (appends if d == "append" else full).append(path)
-        # full (re)indexes: per-source staged batches, recon-correct
+        # full (re)indexes: per-source staged batches, recon-correct. Redaction is
+        # on the staged _bulk table INSIDE _bulk_insert_staged (note 22 item 1), so
+        # the count comes back from the insert, not a post-hoc update.
         if full:
             pmap = {str(p.resolve()): p for p in full}
             for i in range(0, len(full), batch):
                 chunk = full[i:i + batch]
-                counts = _bulk_insert_staged(con, source, chunk, skip=skip, kinds=kinds)
+                counts, red = _bulk_insert_staged(con, source, chunk, skip=skip,
+                                                  kinds=kinds, redact=redact,
+                                                  redact_extra=redact_extra)
+                redacted += red
                 for fr, c in counts.items():
                     p = pmap[fr]
                     stt = p.stat()
@@ -952,13 +1013,12 @@ def scan_roots(con, roots: dict[str, list], rebuild: bool = False,
                         lines = sum(1 for _ in f)
                     _upsert_file(con, fr, source, stt.st_mtime, stt.st_size, lines)
                     added += c
-            if redact:
-                redacted += _redact_turns(con, [str(p.resolve()) for p in full], redact_extra)
-        # appends: per-file, only the new tail lines
+        # appends: per-file, only the new tail lines (redaction inside index_file)
         for p in appends:
-            added += index_file(con, source, p, skip=skip, kinds=kinds)
-            if redact:
-                redacted += _redact_turns(con, [str(p.resolve())], redact_extra)
+            a, red = index_file(con, source, p, skip=skip, kinds=kinds,
+                               redact=redact, redact_extra=redact_extra)
+            added += a
+            redacted += red
     return seen, changed, added, redacted
 
 

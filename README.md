@@ -131,7 +131,9 @@ indexes nothing; `other` (the kind for non-message events like session headers) 
 included in the default.
 
 **`redact`** (default `false`) runs a fixed, documented set of secret-shape regexes
-over every row's text at scan time, replacing matches with `[redacted:<class>]`
+over every row's text at scan time — **on the staged rows before they are inserted
+into the index** (the redaction pass never updates the index in place, so it leaves
+no dead space in the file) — replacing matches with `[redacted:<class>]`
 (the url-credential form keeps `scheme://user:` and the host, redacting only the
 password). It covers: private-key blocks, `url://user:password@host`, JWTs, GitHub
 (`gh*_`), Slack (`xox…`), AWS access keys (`AKIA…`), Google (`ya29.`/`AIza`),
