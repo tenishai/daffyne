@@ -35,6 +35,30 @@ into techne's recall so a reader gets both.
 - `tests/` — the pre-written red test suite that increment one had to satisfy
 - `CONTRIBUTORS.md` — who built this (Q) and how the handoff record reads
 
+## Asking
+
+The default search is over **everything** a session recorded — what people typed,
+but also the model's own thinking, tool calls, and tool results. `daffyne recall`
+takes a few flags to narrow that:
+
+```bash
+daffyne recall "kafka migration"              # every word must appear (AND)
+daffyne recall "\"request coalescing\""        # an exact phrase (quoted)
+daffyne recall "kafka" --role user            # only what people typed
+daffyne recall "coalescing" --since 2026-06-01 --until 2026-12-31
+daffyne recall "coalescing" --source pi       # one transcript source
+daffyne recall "coalescing" --project gojira  # one project (substring)
+daffyne recall "coalescing" --limit 5 --json  # machine-readable output
+daffyne recall "coalescing" --sort newest     # score (default) | newest | oldest
+```
+
+A multi-word query matches rows containing **every** word (so `growth coalescing`
+finds a row with both, even far apart); wrap a phrase in double quotes to require
+the words adjacent. `--role user` is the usual way to see only what people typed,
+since the default includes the model's thinking and tool traffic. `--sort newest`
+or `oldest` lists the matches in time order (the default `score` is BM25 rank,
+best for a machine reader).
+
 ## Performance
 
 Measured on this machine against the real archive — 5,051 files (114 live Claude

@@ -48,6 +48,21 @@ def test_second_scan_changed_zero(tmp_path):
     assert "turns added: 0" in r.stdout
 
 
+def test_scan_prints_roots_db_took_fts(tmp_path):
+    # note 16 item 5: scan says where it looked (one line per root), the db path,
+    # and after the counts how long it took and the fts state.
+    cfg = _cfg(tmp_path)
+    r = _run(cfg, "scan")
+    assert r.returncode == 0, r.stderr
+    assert "db: " in r.stdout
+    assert "root claude-code: " in r.stdout
+    assert "root pi: " in r.stdout
+    assert "took: " in r.stdout and "s" in r.stdout.split("took:")[-1]
+    assert "fts: " in r.stdout
+    # a changed scan reports fts: rebuilt
+    assert "fts: rebuilt" in r.stdout
+
+
 def test_recall_json_shape(tmp_path):
     cfg = _cfg(tmp_path)
     _run(cfg, "scan")
