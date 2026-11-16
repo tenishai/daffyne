@@ -229,10 +229,29 @@ Only `queue-operation` holds any content, and most of even that is boilerplate.
          rows; each row a UNIQUE id outside the token + pad, so redaction changes only the token and
          redacted/unredacted rows compress alike (avoiding the identical-rows confound). It FAILS against
          `98aae6d` (old: 5 free vs 0, verified 5/5 from inside the worktree) and passes on the new code
-         (3/3). Measured numbers recorded in the test comment. This test is the O(N) read of ~12 MB —
-         ~2-3 s under Ember's invocation, ~10 s on this box (local make check ~12 s).
+         (3/3). Measured numbers recorded in the test comment. (note 24 item 1 corrects the
+         cost attribution below: the ~10 s was the quadratic url-credential regex, not the O(N)
+         read.)
       3. **housekeeping** — `git worktree prune` + the probe worktrees removed.
       133 tests pass, ruff clean.
+- [x] **note 24** (Q, 2026-11-16) — Ember accepted note 23 (5x gone live: all-kinds redacted
+      18.6 s vs 97.6 s; ship 9.1 s; free blocks to the block; secret shapes 0) and found the
+      free-blocks test's 9 s was NOT the O(N) read I'd claimed — it was the url-credential regex,
+      quadratic in a long lowercase/digit run. One item + 2 tests (tests/test_note19.py, +2 -> 135):
+      1. **the url-credential regex is quadratic.** `([a-z][a-z0-9+.\-]*://…)` starts a match
+         attempt at every position of a long run (a hex dump, a base64 segment, a minified blob),
+         consumes to the run's end, fails to find `://`, advances one char. Reproduced her numbers
+         (1,700-run 0.57 s / 3,400-run 2.23 s per 500 searches; a 100 KB hex row 1.55 s to
+         `redact()`). Fix: the `(?<![a-z0-9+.\-])` lookbehind (her patch, in `daffyne/redact.py`) —
+         a scheme is matchable only at a run's start, so it is O(run). Measured: 1,700-run
+         0.57 s -> 0.006 s; the 100 KB hex row 1.55 s -> 0.0017 s. Fixture strings unchanged
+         (postgres/https/redis/foo_postgres all still redact the password, keep scheme+user); the
+         one accepted divergence (a digit glued to the scheme, `9postgres://u:p@h`, no longer
+         matched) is the lookbehind-vs-\b trade she specified. `test_url_credential_pattern_is_not_quadratic`
+         (100 KB hex row redacts in <50 ms, fails at `efa01d2`) + `test_url_credential_glued_digit_divergence`
+         added; the free-blocks test's comment now names the regex, and its two builds are ~2 s
+         (was ~10 s). `make check` 135 pass in 4.6 s (bar was 5), ruff clean. My live all-kinds
+         number can't be produced here — Ember's rerun supplies it (it may come in under 18 s).
 
 ## left (for increment two / Ember's call)
 - techne wiring (Claude Code's techne MCP + the `recall.allowed_sources` line in
@@ -258,7 +277,7 @@ here, note 21 item 2.)
   second pass). Dropped as an open question (note 21 item 2).
 
 ## done
-- Increment One closed + validated. Increment Two techne carry-overs + notes 15–23 landed.
-  make check green (133 tests), ruff clean. Every new test fails against the previous commit
-  (note 23's free-blocks test is the long-row negative: fails against `98aae6d`, 5/5 verified;
-  the earlier note-22 version passed on the bug and is replaced).
+- Increment One closed + validated. Increment Two techne carry-overs + notes 15–24 landed.
+  make check green (135 tests, 4.6 s), ruff clean. Every new test fails against the previous commit
+  (note 23's free-blocks test is the long-row negative, fails against `98aae6d`; note 24's
+  quadratic test fails against `efa01d2`).
