@@ -54,7 +54,7 @@ def test_nul_replaced_in_both_paths_delta0(con, tmp_path: Path):
     # Python reference path
     py_rows = [r for ln, ev in _read_lines(f) for r in parse_line("pi", file, ln, ev)]
     py_by_line_kind = {
-        (r["line"], r["kind"]): (r["text"], r["raw"]) for r in py_rows
+        (r["line"], r["kind"]): r["text"] for r in py_rows
     }
     # the NUL line must be deNUL'd in the reference (no U+0000 in text)
     assert all("\x00" not in r["text"] for r in py_rows), \
@@ -63,7 +63,7 @@ def test_nul_replaced_in_both_paths_delta0(con, tmp_path: Path):
     # SQL bulk path
     _bulk_insert(con, "pi", f)
     bulk = con.execute(
-        "select line, kind, text, raw from turns where file=? order by line, kind",
+        "select line, kind, text from turns where file=? order by line, kind",
         [file]).fetchall()
 
     # 1) no NUL anywhere in the SQL-path text
@@ -78,22 +78,33 @@ def test_nul_replaced_in_both_paths_delta0(con, tmp_path: Path):
     assert sorted(r["text"] for r in py_nul) == sorted(b[2] for b in bulk_nul), \
         "the deNUL'd text must be identical across both paths"
 
-    # 3) strict set-equality over every row (line, kind, text, raw)
-    py_set = {(ln, k, t, raw) for (ln, k), (t, raw) in py_by_line_kind.items()}
-    bulk_set = {(b[0], b[1], b[2], b[3]) for b in bulk}
+    # 3) strict set-equality over every row (line, kind, text)
+    py_set = {(ln, k, t) for (ln, k), t in py_by_line_kind.items()}
+    bulk_set = {(b[0], b[1], b[2]) for b in bulk}
     assert py_set == bulk_set, (
         f"delta-0 violated: py-only={sorted(py_set - bulk_set)} "
         f"bulk-only={sorted(bulk_set - py_set)}")
 
 
-def test_nul_raw_keeps_file_bytes(con, tmp_path: Path):
-    """raw is the file's own bytes for inspection/grep; the NUL stays as the
-    \\u0000 escape (lowercase hex, as in the file), NOT deNUL'd. Only text is deNUL'd."""
+def test_nul_anchor_reads_source_line(con, tmp_path: Path):
+    """note 17 item 4: with the raw column gone, the anchoring proof is the
+    STRONGER one — read the file:line from disk, parse it, extract the same
+    block, and compare its text to the row's text (deNUL'd). The anchor
+    (file:line) is right, not just that we copied bytes."""
     f = _write_pi(tmp_path)
     file = str(f.resolve())
     _bulk_insert(con, "pi", f)
-    raws = [b[0] for b in con.execute(
-        "select raw from turns where file=? and text like '%\ufffd%'", [file]).fetchall()]
-    # the raw of the NUL line still contains the \u0000 escape sequence
-    assert any("\\u0000" in (r or "") for r in raws), \
-        "raw should preserve the file's \\u0000 escape"
+    rows = con.execute(
+        "select line, text from turns where file=? and text like '%\ufffd%'",
+        [file]).fetchall()
+    assert rows, "no row for the NUL line"
+    for line, text in rows:
+        # read the SOURCE line from disk (the anchor `daffyne show` would open),
+        # parse it, and the deNUL'd text must agree with the row's text
+        src_line = f.read_text().splitlines()[line - 1]
+        ev = json.loads(src_line)
+        # re-derive the block text the same way parse_line does and compare
+        from daffyne.scan import parse_line as pl
+        derived = [r["text"] for r in pl("pi", file, line, ev)]
+        assert any(text == d for d in derived), \
+            f"row text {text!r} not found among source-derived {derived!r}"

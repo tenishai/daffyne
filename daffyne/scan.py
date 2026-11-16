@@ -23,8 +23,7 @@ create table if not exists turns (
   kind        varchar,
   tool_name   varchar,
   text        varchar,
-  event_type  varchar,
-  raw         json
+  event_type  varchar
 );
 create table if not exists indexed_files (
   file varchar primary key, source varchar, mtime double, size bigint,
@@ -83,13 +82,25 @@ def _tool_name(block: dict) -> str | None:
     return None
 
 
+# note 17 item 2: the copy fields a non-message event may carry, joined into text
+# after the bare `type`. Beyond the generic {title, prompt, content} the paths
+# already read, this adds the title fields Ember found dead-but-valuable: a
+# session's title is the best single line about a session we will ever get.
+# Keep _other_text (Python) and _other_text_sql (SQL) on this SAME list — the
+# design pins the two paths equal.
+_EXTRA_TEXT_KEYS = (
+    "title", "prompt", "content",
+    "aiTitle", "customTitle", "summary", "prUrl", "prRepository",
+)
+
+
 def _other_text(event: dict) -> str:
     parts = [str(event.get("type") or "")]
-    for key in ("title", "prompt", "content"):
+    for key in _EXTRA_TEXT_KEYS:
         v = event.get(key)
         if isinstance(v, str) and v:
             parts.append(v)
-    return " " .join(p for p in parts if p).strip()
+    return " ".join(p for p in parts if p).strip()
 
 
 # ---------------------------------------------------------------------------
@@ -181,7 +192,9 @@ def _bulk_select(source: str, skip: list[str] | None = None) -> str:
     """The SELECT that flattens one file's events into turns-shaped columns.
 
     Column order MUST match _INSERT_COLS below: turn_id, source, file, line,
-    session_id, project, ts, role, kind, tool_name, text, event_type, raw.
+    session_id, project, ts, role, kind, tool_name, text, event_type. (There is
+    no `raw` column — note 17 item 4 dropped it; the transcript stays on disk and
+    each row names its file:line, which `daffyne show` opens.)
     turn_id and file are supplied by the surrounding insert (see _bulk_insert).
     """
     if source == "pi":
@@ -204,7 +217,7 @@ def _bulk_select(source: str, skip: list[str] | None = None) -> str:
         event_type = "coalesce(json_extract_string(ev, '$.type'), '')"
         ts = "json_extract_string(ev, '$.timestamp')"
         return _build_select(session_id, project, role, kind, tool_name, text,
-                             event_type, ts)
+                             event_type, ts, skip=skip)
 
     # claude-code
     project = "json_extract_string(ev, '$.cwd')"
@@ -267,17 +280,17 @@ def _bulk_select(source: str, skip: list[str] | None = None) -> str:
                          emit_where=EMIT_WHERE_CLAUDE, skip=skip)
 
 
-# claude _other_text as SQL: joins the non-empty of {type, title, prompt,
-# content} with a single space. Build them space-separated then collapse runs of
+# claude _other_text as SQL: joins the non-empty of the SAME _EXTRA_TEXT_KEYS the
+# Python _other_text uses (generated from that list, so the two paths cannot
+# drift), with a single space. Build them space-separated then collapse runs of
 # whitespace to one space (a null part contributes '' and would otherwise leave
 # gaps). Used by _bulk_select for non-message (kind=other) claude rows.
 def _other_text_sql() -> str:
-    return ("regexp_replace(" +
-            "trim(coalesce(json_extract_string(ev, '$.type'), '') "
-            "|| ' ' || coalesce(json_extract_string(ev, '$.title'), '') "
-            "|| ' ' || coalesce(json_extract_string(ev, '$.prompt'), '') "
-            "|| ' ' || coalesce(json_extract_string(ev, '$.content'), '')), "
-            "' +', ' ')")
+    parts = []
+    for key in ("type",) + _EXTRA_TEXT_KEYS:
+        parts.append(f"coalesce(json_extract_string(ev, '$.{key}'), '')")
+    joined = " || ' ' || ".join(parts)
+    return f"regexp_replace(trim({joined}), ' +', ' ')"
 
 
 def _skip_clause(skip: list[str]) -> str:
@@ -292,19 +305,18 @@ def _skip_clause(skip: list[str]) -> str:
 
 def _build_select(session_id, project, role, kind, tool_name, text, event_type, ts,
                   join: str = "", block_idx: str = BLOCK_IDX,
-                  emit_where: str = EMIT_WHERE, raw_expr: str = "ev",
+                  emit_where: str = EMIT_WHERE,
                   skip: list[str] | None = None) -> str:
     """Assemble the flatten SELECT from its per-source column expressions.
 
     Column order MUST match _BULK_OUT_COLS: line, session_id, project, ts,
-    role, kind, tool_name, text, event_type, raw. ts is normalized to naive-UTC
+    role, kind, tool_name, text, event_type. ts is normalized to naive-UTC
     (matching _ts) via try_cast; an unparseable/missing ts is null (claude) or
     floored to 1970 (pi). `join` is an optional extra FROM/JOIN clause (the
     claude tool_result backfill joins a tool_use CTE); `block_idx`/`emit_where`
-    are the per-source expansion bound and emit rule (pi vs claude). `raw_expr`
-    is the expression backing the `raw` column (default the parsed `ev`; the
-    staged batch path passes the verbatim `rawline` so `raw` is the original
-    bytes, not a re-serialization).
+    are the per-source expansion bound and emit rule (pi vs claude). There is no
+    raw column (note 17 item 4): the transcript stays on disk, each row names
+    its file:line, and `daffyne show` opens it.
     """
     select = (
         "select\n"
@@ -316,8 +328,7 @@ def _build_select(session_id, project, role, kind, tool_name, text, event_type, 
         "  " + kind + " as kind,\n"
         "  " + tool_name + " as tool_name,\n"
         "  replace(" + text + ", chr(0), chr(65533)) as text,\n"  # NUL -> U+FFFD at ingest
-        "  " + event_type + " as event_type,\n"
-        "  " + raw_expr + " as raw\n"
+        "  " + event_type + " as event_type\n"
         "from idx" + join + "\n"
         "where " + emit_where
     )
@@ -385,14 +396,16 @@ def _flatten_case(source: str) -> str:
 # column order for the bulk insert; must match _bulk_select's output (minus the
 # leading turn_id/file that the insert supplies).
 _BULK_OUT_COLS = ("line", "session_id", "project", "ts", "role", "kind", "tool_name",
-                  "text", "event_type", "raw")
+                  "text", "event_type")
 
 
 def _row(source, file, line, session_id, project, ts, role, kind,
          tool_name, text, event, event_type) -> dict:
+    # No `raw` field (note 17 item 4): the transcript stays on disk and each row
+    # names its file:line, which `daffyne show` opens.
     return dict(source=source, file=file, line=line, session_id=session_id,
                 project=project, ts=ts, role=role, kind=kind, tool_name=tool_name,
-                text=_deNUL(text), event_type=event_type, raw=_compact(event))
+                text=_deNUL(text), event_type=event_type)
 
 
 def _deNUL(s: str) -> str:
@@ -474,65 +487,13 @@ def _now() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S")
 
 
-def _stage_raw(con, files: list[Path]) -> int:
-    """Stage each file's VERBATIM lines into a shared temp table _raw(file, ln,
-    rawline). read_json_auto/read_json normalize JSON escape case (DuckDB writes
-    \u001B; the file and json.dumps write \u001b), so the `raw` column cannot be
-    produced by DuckDB's JSON reader — it is assigned from the file's own bytes
-    (Python read), which byte-match parse_line's _compact output. This is the only
-    per-file Python work in the bulk path (a plain text read, no per-row parse);
-    it is cheap (O(total lines) string copies) and keeps the bulk flatten in DuckDB.
-    Returns the number of files staged."""
-    con.execute("create or replace temporary table _raw (file varchar, ln bigint, rawline varchar)")
-    staged = 0
-    for f in files:
-        fr = str(f.resolve())
-        try:
-            with f.open() as fh:
-                rows = [(fr, i, ln.strip()) for i, ln in enumerate(fh, start=1) if ln.strip()]
-            if rows:
-                con.executemany("insert into _raw values (?,?,?)", rows)
-                staged += 1
-        except Exception as e:
-            log.warning("raw stage failed for %s (%s)", fr, str(e).splitlines()[0][:80])
-    return staged
-
-
-def _fix_raw(con, files: list[Path]) -> None:
-    """Overwrite turns.raw with the verbatim file line for the lines that actually
-    DIVERGE between DuckDB's JSON reader and the file's own bytes. read_json_auto /
-    read_json re-serialize the line, uppercasing hex \\uXXXX escapes (the file and
-    json.dumps use lowercase) and dropping NUL bytes; every OTHER line is already
-    byte-identical, so we only re-stage lines containing a literal backslash-u
-    escape (a tiny fraction - ~0.2% of real lines) and fix just those. A turn row's
-    raw is its event line's verbatim text; rows from the same line all get the same
-    raw. The (file, line) == (file, ln) join scopes the update to the staged lines.
-    """
-    if not files:
-        return
-    con.execute("create or replace temporary table _raw (file varchar, ln bigint, rawline varchar)")
-    staged = 0
-    for f in files:
-        fr = str(f.resolve())
-        try:
-            with f.open() as fh:
-                # only the divergent lines (those with a literal backslash-u escape)
-                rows = [(fr, i, ln.strip()) for i, ln in enumerate(fh, start=1)
-                        if ln.strip() and "\\u" in ln]
-            if rows:
-                con.executemany("insert into _raw values (?,?,?)", rows)
-                staged += len(rows)
-        except Exception:
-            pass
-    if staged:
-        con.execute(
-            "update turns set raw = r.rawline "
-            "from _raw r where turns.file = r.file and turns.line = r.ln")
-    con.execute("drop table _raw")
+# ---------------------------------------------------------------------------
+# NUL reconciliation (the only per-file Python fix-up in the bulk path)
+# ---------------------------------------------------------------------------
 
 
 def _fix_nul_text(con, source: str, files: list[Path]) -> None:
-    """Repair turns.text (and raw) for lines whose verbatim text contains a NUL
+    """Repair turns.text for lines whose verbatim text contains a NUL
     escape (\\u0000). read_json/read_json_auto DROP NUL bytes when decoding JSON,
     so the DuckDB-flattened `text` for such lines is missing the NULs that
     json.loads (and parse_line) preserve. Only the handful of affected lines are
@@ -550,17 +511,20 @@ def _fix_nul_text(con, source: str, files: list[Path]) -> None:
         if not nul_lns:
             continue
         cwd = _pi_header_cwd(f) if source == "pi" else None
-        # re-derive the Python rows for the NUL lines (keyed by line)
-        fix = {}   # (line, kind) -> (text, raw)
+        # re-derive the Python rows for the NUL lines (keyed by line) and set the
+        # deNUL'd text. (There is no raw column to fix anymore — note 17 item 4;
+        # the text is already deNUL'd at ingest in the bulk SQL, so this is a
+        # belt-and-braces reconciliation of the two paths' text.)
+        fix = {}   # (line, kind) -> text
         for lineno, ev in _read_lines(f):
             if lineno not in nul_lns:
                 continue
             for r in parse_line(source, fr, lineno, ev, session_cwd=cwd):
-                fix[(lineno, r["kind"])] = (r["text"], r["raw"])
-        for (ln, kind), (text, raw) in fix.items():
+                fix[(lineno, r["kind"])] = r["text"]
+        for (ln, kind), text in fix.items():
             con.execute(
-                "update turns set text=?, raw=? where file=? and line=? and kind=?",
-                [text, raw, fr, ln, kind])
+                "update turns set text=? where file=? and line=? and kind=?",
+                [text, fr, ln, kind])
 
 
 def _pi_header_cwd(path: Path) -> str | None:
@@ -642,7 +606,6 @@ def _bulk_insert(con, source: str, path: Path, session_cwd: str | None = None,
             f"?, ?, {cols} from _bulk",
             [source, file])
         con.execute("drop table _bulk")
-        _fix_raw(con, [path])
         _fix_nul_text(con, source, [path])
         return int(n)
     except Exception as e:
@@ -706,9 +669,9 @@ def _bulk_insert_staged(con, source: str, files: list[Path],
     # line (the `raw` column must be the original bytes, not a re-serialization, so
     # we keep it as a separate varchar rather than round-tripping ev through JSON).
     con.execute("create or replace temporary table _stage "
-                "(file varchar, ln bigint, rawline varchar, ev json)")
+                "(file varchar, ln bigint, ev json)")
     stage_ok: list[Path] = []
-    stage_sql = ("insert into _stage select $1, row_number() over (), line, line "
+    stage_sql = ("insert into _stage select $1, row_number() over (), line "
                  "from read_json_auto($2, " + JSONL_OPTS + ")")
     for f in files:
         fr = str(f.resolve())
@@ -725,8 +688,8 @@ def _bulk_insert_staged(con, source: str, files: list[Path],
     # 2) ONE flatten over the staged rows. base = the staging table (carries file,
     # ln, ev). idx carries file/ln through the block expansion. For claude the
     # tool_use backfill CTE is keyed by (file, ln) so it never crosses files.
-    base_cte = "base as (select file, ln, rawline, ev from _stage)"
-    idx_cte = ("idx as (select file, ln, rawline, ev, i, " + block + " as b from base, "
+    base_cte = "base as (select file, ln, ev from _stage)"
+    idx_cte = ("idx as (select file, ln, ev, i, " + block + " as b from base, "
                + block_idx + ")")
     if source == "claude-code":
         tu_cte = (",\ntu as (select file, ln, "
@@ -776,7 +739,7 @@ def _bulk_insert_staged(con, source: str, files: list[Path],
         join=tu_join + extra_join,
         block_idx=block_idx,
         emit_where=(EMIT_WHERE_CLAUDE if source == "claude-code" else EMIT_WHERE),
-        raw_expr="idx.rawline", skip=skip)
+        skip=skip)
     # The select (from _build_select) projects `idx.ln as line` first, then the 8
     # columns. We need a `file` column as well, so inject `idx.file as file` as the
     # first projected column; the rest is unchanged.
@@ -799,7 +762,6 @@ def _bulk_insert_staged(con, source: str, files: list[Path],
                 "+ row_number() over () as turn_id, ?, file, " + cols + " from _bulk",
                 [source])
         con.execute("drop table _bulk")
-        _fix_raw(con, stage_ok)
         _fix_nul_text(con, source, stage_ok)
     except Exception as e:
         log.warning("staged flatten failed for %d files (%s); per-file fallback",
@@ -821,9 +783,9 @@ def _insert_rows(con, rows: list[dict], start_id: int) -> None:
     for i, r in enumerate(rows):
         con.execute(
             "insert into turns (turn_id, source, file, line, session_id, project, ts,"
-            " role, kind, tool_name, text, event_type, raw) values (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            " role, kind, tool_name, text, event_type) values (?,?,?,?,?,?,?,?,?,?,?,?)",
             [start_id + i, r["source"], r["file"], r["line"], r["session_id"], r["project"],
-             r["ts"], r["role"], r["kind"], r["tool_name"], r["text"], r["event_type"], r["raw"]],
+             r["ts"], r["role"], r["kind"], r["tool_name"], r["text"], r["event_type"]],
         )
 
 

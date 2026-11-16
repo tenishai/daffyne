@@ -71,7 +71,7 @@ steps:
       - cmd: 'daffyne --config "$T/config.yaml" status'
         expect: "files: 4"
       - cmd: 'daffyne --config "$T/config.yaml" status'
-        expect: "turns: 15"         # 13/14 in plan v1; shipped fixtures give 15 (see environment.note)
+        expect: "turns: 14"         # pre-skip these fixtures gave 15; the pi session header is skipped by the default list (note 17)
       - cmd: 'daffyne --config "$T/config.yaml" sql "select count(*) from turns where file like ''%/subagents/%''"'
         expect_not: "0"
 

@@ -7,7 +7,10 @@ Fixes covered:
 1. claude non-message event -> kind 'other', role null (was emitting a role-bearing row).
 2. claude tool_result with list content -> text = newline-join of sub-block text.
 3. pi message with non-list (scalar) content -> NO row (was emitting a stray row).
-4. raw preserves the file's own JSON bytes (escape case intact, not DuckDB-reserialized).
+4. note 17 item 4: the anchoring proof is now "read the file:line from disk, parse
+   it, extract the same block, compare" — the stronger proof that the anchor
+   (file:line) is right, replacing the old "raw preserves the file's bytes" test
+   (the raw column is gone; the transcript stays on disk).
 """
 from __future__ import annotations
 
@@ -103,24 +106,28 @@ def test_fix3_pi_scalar_message_no_row(con, tmp_path: Path):
     assert len(rows) == 1, f"pi scalar message leaked a row: {rows}"
 
 
-def test_fix4_raw_preserves_file_bytes(con, tmp_path: Path):
-    """raw is the file's own bytes: escape case exactly as written (here lowercase
-    \\u00e9), NOT DuckDB's re-serialization (which would uppercase to \\u00E9)."""
-    # write a line whose on-disk bytes carry a lowercase \u escape (raw string so
-    # the backslash-u is literal on disk, exactly as a transcript writer would emit)
+def test_fix4_anchor_reads_source_line(con, tmp_path: Path):
+    """note 17 item 4: with the raw column gone, the proof is the stronger one —
+    the row's (file, line) anchor opens a line on disk whose parsed block
+    reproduces the row's text. The anchor is right, not just that we copied
+    bytes. A café line (\u00e9 in the file) must be found by its on-disk line."""
     line = (r'{"type":"message","id":"m1","timestamp":"2026-11-11T10:00:00.000Z",'
             r'"message":{"role":"user","content":[{"type":"text","text":"caf\u00e9"}]}}')
-    # json.dumps would lowercase it; confirm the on-disk bytes are lowercase
-    assert "\\u00e9" in line, "test line must carry a lowercase escape"
     f = _write(tmp_path, [
         json.dumps({"type": "session", "id": "p1",
                     "timestamp": "2026-11-11T00:00:00.000Z", "cwd": "/p"}),
         line])
     file = str(f.resolve())
     _bulk_insert(con, "pi", f)
-    raws = [r[0] for r in con.execute(
-        "select raw from turns where file=? and text like '%caf%'", [file]).fetchall()]
-    assert raws, "no row for the café line"
-    assert "\\u00e9" in raws[0], \
-        f"raw must keep lowercase escape; got: {raws[0][:80]}"
-    assert "\\u00E9" not in raws[0], "raw was re-serialized (uppercase)"
+    rows = con.execute(
+        "select line, text from turns where file=? and text like '%caf%'", [file]).fetchall()
+    assert rows, "no row for the café line"
+    for line_no, text in rows:
+        # read the SOURCE line from disk (the anchor), parse it, extract the
+        # block text, and confirm the row's text matches (deNUL'd, here unchanged)
+        src_line = f.read_text().splitlines()[line_no - 1]
+        ev = json.loads(src_line)
+        from daffyne.scan import parse_line as pl
+        derived = [r["text"] for r in pl("pi", file, line_no, ev)]
+        assert text in derived, \
+            f"row text {text!r} not found among source-derived {derived!r}"

@@ -36,7 +36,7 @@ def test_scan_then_status_counts(tmp_path):
     assert r.returncode == 0, r.stderr
     r = _run(cfg, "status")
     assert "files: 4" in r.stdout
-    assert "turns: 15" in r.stdout
+    assert "turns: 14" in r.stdout
     assert "fts:" in r.stdout
 
 

@@ -24,7 +24,11 @@ def test_string_content_is_one_text_row():
     assert r["source"] == "claude-code"
     assert r["project"] == "/p"
     assert r["ts"] == "2026-11-11 08:00:00"
-    assert r["raw"] == json.dumps(ev, separators=(",", ":"))
+    # note 17 item 4: no `raw` field — the transcript stays on disk; the row names
+    # its file:line (the anchor `daffyne show` opens). The compact-JSON shape the
+    # old raw carried is now provable by re-reading the source line (see the
+    # anchoring proof in test_recon_fixes / test_nul_rule).
+    assert "raw" not in r
 
 
 def test_three_blocks_three_rows_same_line():

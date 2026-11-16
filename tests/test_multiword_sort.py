@@ -29,9 +29,8 @@ def _build(tmp_path):
     for i, (f, ln, role, kind, ts, text) in enumerate(ROWS):
         con.execute(
             "insert into turns (turn_id, source, file, line, session_id, project, ts,"
-            " role, kind, tool_name, text, event_type, raw) values (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            [i, "claude-code", f, ln, "s", "p", ts, role, kind, None, text,
-             "user", "{}"],
+            " role, kind, tool_name, text, event_type) values (?,?,?,?,?,?,?,?,?,?,?,?)",
+            [i, "claude-code", f, ln, "s", "p", ts, role, kind, None, text, "user"],
         )
     con.execute("insert into indexed_files (file, source, mtime, size, lines, scanned_at)"
                 " values ('f1','claude-code',0,1,1,'2026-06-01 00:00:00'),"

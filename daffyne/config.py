@@ -17,8 +17,18 @@ DEFAULTS = {
     "log_level": "info",
     # event types that emit no row at scan time (they carry no words a person
     # typed). The file is still counted in `files seen`; only the row is skipped.
-    # Note 16 item 2. Set [] to index every event.
-    "skip_events": ["progress", "queue-operation"],
+    # Note 16 item 2; note 17 item 1 expands the default to the verified-dead list
+    # (Ember sampled the raw of every kind=other family). Set [] to index
+    # everything. Title-bearing events (ai-title, custom-title, summary, pr-link)
+    # are NOT skipped — note 17 item 2 reads their title fields.
+    "skip_events": [
+        "progress", "queue-operation", "attachment", "file-history-snapshot",
+        "file-history-delta", "api-request", "api-request-blob",
+        "api-request-shape", "atis-latch", "mode", "permission-mode",
+        "session-owner", "session", "isolation-latch", "bridge-session",
+        "cost-state", "tools-used", "artifact-autoreact-ledger",
+        "artifact-comment-monitor", "last-prompt",
+    ],
 }
 
 
