@@ -23,6 +23,9 @@ TOOLS = [
                 "until": {"type": "string"},
                 "source": {"type": "string"},
                 "limit": {"type": "integer"},
+                "sort": {"type": "string",
+                         "enum": ["score", "newest", "oldest"],
+                         "description": "order: score (BM25, default), newest, oldest"},
             },
             "required": ["query"],
         },
@@ -60,6 +63,7 @@ def _handle(cfg: Config, method: str, params: dict, req_id):
                     source=args.get("source"),
                     limit=args.get("limit", 20),
                     excerpt_chars=cfg.excerpt_chars,
+                    sort=args.get("sort", "score"),
                 )
             finally:
                 con.close()

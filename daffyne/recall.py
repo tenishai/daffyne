@@ -11,6 +11,21 @@ def _term(s: str) -> str:
     return re.sub(r"[^a-z0-9]+", " ", s.lower()).strip()
 
 
+def _split_terms(query: str) -> list[str]:
+    """Split a query into terms for the ILIKE ground-truth set.
+
+    A double-quoted phrase ("request coalescing") is ONE term (exact substring —
+    today's single-phrase semantics, so a phrase search is still possible). Unquoted
+    words are separate terms, each of which must match (AND) — so 'growth
+    coalescing' finds rows containing BOTH words, not the literal adjacent phrase.
+    Note 16 item 1.
+    """
+    if len(query) >= 2 and query[0] == '"' and query[-1] == '"':
+        q = query[1:-1].strip()
+        return [q] if q else []
+    return [t for t in re.split(r"\s+", query.strip()) if t]
+
+
 def _q(s: str) -> str:
     return "'" + s.replace("'", "''") + "'"
 
@@ -44,6 +59,15 @@ def _filters(since, until, source, role, project):
     return where, params
 
 
+def _tskey(v) -> str:
+    # ts may come back as a datetime or a str; normalize to a sortable string.
+    if v is None:
+        return ''
+    if hasattr(v, 'strftime'):
+        return v.strftime('%Y-%m-%d %H:%M:%S')
+    return str(v)
+
+
 def recall(con, query: str,
            since: str | None = None,
            until: str | None = None,
@@ -51,25 +75,40 @@ def recall(con, query: str,
            role: str | None = None,
            project: str | None = None,
            limit: int = 20,
-           excerpt_chars: int = 300) -> list[dict]:
+           excerpt_chars: int = 300,
+           sort: str = "score") -> list[dict]:
     """Search turns. Returns a list of row dicts with:
-    file, line, source, project, role, kind, ts, text."""
+    file, line, source, project, role, kind, ts, text.
+
+    `sort` is one of: 'score' (BM25 rank, the default — what techne and the MCP
+    tool see), 'newest' (ranked set ordered by ts desc), 'oldest' (ts asc).
+    Note 16 item 4.
+    """
     where, params = _filters(since, until, source, role, project)
     cols = ["file", "line", "source", "project", "role", "kind", "ts", "text"]
 
-    q = _term(query)
-    if not q:
+    # Ground truth = rows where EVERY query term matches (ILIKE per term, ANDed);
+    # a double-quoted query is a single phrase (one term).
+    q_terms = [t.lower() for t in _split_terms(query)]
+    if not q_terms:
         return []
+    q = " ".join(q_terms)  # the full query, for BM25 ranking (unchanged)
 
     def _where(extra: str, extra_params: list) -> tuple[str, list]:
         conds = where + [extra]
         return " where " + " and ".join(conds), [*params, *extra_params]
 
-    # ILIKE is the ground truth: the set of rows whose text contains the term.
+    # ILIKE is the ground truth: the set of rows whose text contains every term.
     # (DuckDB's match_bm25 in 1.2.2 returns non-null scores for some rows that do
     # NOT actually contain the term, so the index must never be trusted to define
-    # the result set — only to RANK the ILIKE-confirmed rows.)
-    w, p = _where("lower(text) ilike ?", [f"%{q}%"])
+    # the result set — only to RANK the ILIKE-confirmed rows. Note 13, still holds.)
+    if len(q_terms) == 1:
+        ilike = "lower(text) ilike ?"
+        ip = [f"%{q_terms[0]}%"]
+    else:
+        ilike = "(" + " and ".join(["lower(text) ilike ?"] * len(q_terms)) + ")"
+        ip = [f"%{t}%" for t in q_terms]
+    w, p = _where(ilike, ip)
     all_sql = f"select turn_id, {_COLS.format(ec=excerpt_chars)} from turns{w}"
     all_rows = con.execute(all_sql, list(p)).fetchall()
     if not all_rows:
@@ -77,22 +116,14 @@ def recall(con, query: str,
 
     ts_i = cols.index('ts')  # index of ts in the body columns (after turn_id)
 
-    def _tskey(v) -> str:
-        # ts may come back as a datetime or a str; normalize to a sortable string
-        if v is None:
-            return ''
-        if hasattr(v, 'strftime'):
-            return v.strftime('%Y-%m-%d %H:%M:%S')
-        return str(v)
-
-    def _by_recency(rows: list) -> list:
-        return sorted(rows, key=lambda r: _tskey(r[1 + ts_i]), reverse=True)
+    def _by_recency(rows: list, newest: bool = True) -> list:
+        return sorted(rows, key=lambda r: _tskey(r[1 + ts_i]), reverse=newest)
 
     if _fts_ok(con):
         # rank the ILIKE-confirmed rows by BM25 (safe: we only score rows we
-        # already confirmed contain the term, so no false positives). Scored rows
-        # sort by score desc; rows the index scores NULL (stopword-only) sort
-        # after them, by recency.
+        # already confirmed contain every term, so no false positives). Scored rows
+        # sort by score desc; rows the index scores NULL (e.g. a single stopword)
+        # sort after them, by recency.
         qe = _q(q)
         ids = [r[0] for r in all_rows]
         score_sql = (
@@ -107,7 +138,16 @@ def recall(con, query: str,
         unscored = [r for r in all_rows if scores.get(r[0]) is None]
         scored.sort(key=lambda r: -scores[r[0]])
         ranked = scored + _by_recency(unscored)
-        return [dict(zip(cols, r[1:])) for r in ranked[:limit]]
+    else:
+        # no index: order by recency
+        ranked = _by_recency(all_rows)
 
-    # no index: order by recency
-    return [dict(zip(cols, r[1:])) for r in _by_recency(all_rows)[:limit]]
+    # A human-facing time order overrides the BM25 rank (note 16 item 4). 'score'
+    # (the default) leaves the ranked order untouched, so techne and the MCP tool
+    # see no change.
+    if sort == "newest":
+        ranked = _by_recency(ranked, newest=True)
+    elif sort == "oldest":
+        ranked = _by_recency(ranked, newest=False)
+
+    return [dict(zip(cols, r[1:])) for r in ranked[:limit]]

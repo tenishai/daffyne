@@ -24,13 +24,25 @@ def _open_db(cfg, read_only: bool):
 
 
 def cmd_scan(cfg, args) -> int:
+    import time
     logging.basicConfig(level=getattr(logging, cfg.log_level.upper(), logging.INFO))
     con = _open_db(cfg, read_only=False)
+    # say where we looked and the db path, before the counts (note 16 item 5):
+    # a fresh run with no config file used to be silent about which roots were
+    # scanned, and Shaz couldn't tell a slow rebuild from a hang.
+    print(f"db: {cfg.db}")
+    for src, roots in cfg.roots.items():
+        for r in roots:
+            print(f"root {src}: {r}")
+    t0 = time.monotonic()
     seen, changed, added = scan(con, cfg, rebuild=args.rebuild)
+    took = time.monotonic() - t0
     con.close()
     print(f"files seen: {seen}")
     print(f"changed: {changed}")
     print(f"turns added: {added}")
+    print(f"took: {took:.1f} s")
+    print(f"fts: {'rebuilt' if changed else 'unchanged'}")
     return 0
 
 
@@ -45,6 +57,7 @@ def cmd_recall(cfg, args) -> int:
         since=args.since, until=args.until, source=args.source,
         role=args.role, project=args.project,
         limit=args.limit, excerpt_chars=cfg.excerpt_chars,
+        sort=args.sort,
     )
     con.close()
     if args.json:
@@ -135,6 +148,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--role")
     sp.add_argument("--project")
     sp.add_argument("--limit", type=int, default=20)
+    sp.add_argument("--sort", choices=["score", "newest", "oldest"], default="score",
+                    help="order results: score (BM25, default), newest, oldest")
     sp.add_argument("--json", action="store_true")
     sp.set_defaults(func=cmd_recall)
 
