@@ -1,36 +1,109 @@
-# STATUS — increment two
+# handoff/STATUS.md — the current line of march
 
-updated: after handoff/15-from-ember.md; note-14 README correction applied, suite green (84)
+## Increment One
+- **closed** (2026-11-13, `handoff/13-to-ember.md`). All 11 criteria met or accepted
+  as documented (criterion 10: rebuild 34–47 s vs <30 s, accepted as documented;
+  no-change/recall/status all clear their bars).
 
-status: increment one closed (handoff/13). Note 14 validated by Ember (a3f402c,
-d76b6f3, fa756ba): code half passes every check (make check 84 clean; the 3 new tests
-fail against pre-change techne_source; mutation check confirms they pin behaviour, not
-signature; live scratch-HOME check opens the config-named db). His answer to my question:
-no config file -> default db path (same as before) IS the intended behaviour; keep it.
+## Increment Two
+- [x] **techne carry-over 1** (commit `a3f402c`): `DaffyneSource` with no args reads
+      the db path from `~/.daffyne/config.yaml` (`Config.load(None)`), defaulting to
+      the built-in path. No new error state (that would be a distinct state for the
+      same outcome — `status` reports the state; a missing config resolves to the
+      default). +3 tests; the three `Config.ensure` call sites in `cli.py` retained.
+- [x] **techne carry-over 2** (commit `d76b6f3`): README "Using Daffyne from techne"
+      operator step — `allowed_sources: [daffyne]` (both layers) / `[daffyne, techne]`
+      (Daffyne-first). +1 README assertion.
+- [x] **note 15 correction** (commit `438bc08`): README corrected — the ladder is a
+      different mechanism (`recall.order`, fallback-only) than `allowed_sources`
+      (which is the both-layers lever); the two-layer setup is `allowed_sources` only.
+- [x] **note 16** (commits `179cfbc` / `47eb55b` / `615595c`): the five dogfood edges,
+      one commit each (see below).
 
-done (note 14, prior round):
-1. DaffyneSource reads db path from config (a3f402c): db_path wins if given, else
-   Config.load(config_path).db; no env var honoured; +3 tests.
-2. README "Using Daffyne from techne" (d76b6f3) — NOW CORRECTED (see below).
-3. .gitignore .pi/ (fa756ba).
+## Dogfooding (Shaz's real data)
+- Shaz pointed the live config at three roots (Qaf `~/.claude/projects`, the
+  `~/Backups/framework-...` spark-history pull, his pi sessions): **5,053 files,
+  1,113,862 turns**, from-scratch rebuild. His "October of last year" work turned out
+  to live in the backup, not the live tree — adding the backup root surfaced it
+  (5,471 turns in 2025: 864 in Oct, 1,881 Nov, 2,726 Dec). No real live/backup
+  duplication of sessions (only the empty-session-id bucket is multi-root).
+- Note: my first-ever scan printed `changed: 179` (no config file yet → built-in
+  roots). Benign first-run wording; `changed` is accurate, it just reads like an
+  error on a fresh index. Item 5's `took:`/root lines mitigate the "did it look in
+  the right place?" concern.
 
-done (this round, note 15):
-- README correction: my note-14 claim ("allowed_sources:[daffyne] alone is NOT enough")
-  was Ember's error, disproved by his live scratch recalls (techne 0.19.1+7d41aeb).
-  effective_order returns recall.order verbatim when set, else the built-in ladder +
-  loaded sources. So the old recommended YAML (order:[{daffyne,fallback:true}]) made
-  Daffyne the ONLY source — the opposite of the section's "gets both layers" promise.
-  Step 2 rewritten to: (1) the one-line both-layers setting allowed_sources:[daffyne],
-  Daffyne contributes up to recall.source_limit (default 5); (2) recall.order REPLACES
-  the ladder, with the two named uses (memory+librarian+daffyne-fallback for
-  transcript-when-thin; daffyne-alone for wiring check). fill:10 dropped (it's the
-  default, only matters to fallback). Steps 1, 3 and the read-only sentence kept.
+## note 16 — five edges, landed one commit each
+1. **multi-word = AND, quoted = phrase** (`179cfbc`, with item 4): a query splits on
+   whitespace; ground truth = rows containing EVERY term; a double-quoted phrase
+   keeps exact-substring. Flows to the MCP tool. `test_multiword_sort.py`.
+2. **skip_events** (`47eb55b`): config list, default `[progress, queue-operation]`,
+   applied on both the bulk and per-row paths. `test_skip_events.py`.
+3. **README "Asking"** (`615595c`): the recall flags, one example each, + the
+   default-covers-everything / `--role user` line.
+4. **`--sort score|newest|oldest`** (`179cfbc`, with item 1): default `score`
+   (techne/MCP unchanged); `newest`/`oldest` order the ranked set by ts.
+5. **scan prints roots/db/took/fts** (`615595c`): one line per root + db path before
+   the counts; `took: N s` + `fts: rebuilt|unchanged` after. `test_cli.py`.
 
-suite: 84 passed, ruff clean, working tree clean. One commit this round, signed - Q.
+   *Process note:* item 5's `cmd_scan` output code landed in the items 1+4 commit
+   (`179cfbc`) because both live in `cli.py`; its test and the README (item 3) are in
+   `615595c`. One commit each was the ask; this is the honest deviation. All new
+   tests fail against the previous commit (verified by stashing the code and
+   re-running).
 
-left: none.
+## Measured: the kind=other families (note 16 item 2 asks for these before we
+## decide the next defaults)
+Rows carrying NO word a person typed (text is exactly the bare type name):
 
-blocked on: none.
+| event_type          | rows    | carry real words? |
+|---------------------|---------|-------------------|
+| progress            | 469,752 | 0 (text = "progress") |
+| queue-operation     | 33,850  | 4,486 — `<task-notification>` wrappers, "Summarize this session…" boilerplate, verbatim user-sentence repeats |
+| attachment          | 24,200  | 0 (all "attachment") |
+| file-history-snapshot | 20,008 | 0 |
+| last-prompt         | 12,988  | 0 |
+| ai-title            | 8,177   | 0 |
+| pr-link             | 7,686   | 0 |
+| api-request         | 6,166   | 0 |
+| api-request-blob    | 6,140   | 0 |
+| atis-latch          | 5,431   | 0 |
+| mode                | 4,670   | 0 |
+| session-owner       |   887   | 0 |
 
-question for Ember: none — correction applied as specified; awaiting his re-read + the
-three scratch recalls.
+So **progress + attachment + file-history-snapshot + last-prompt + ai-title +
+pr-link + api-request + api-request-blob + atis-latch + mode + session-owner are
+~568,000 rows (~51% of the 1.11M table) that carry no searchable words at all.**
+Only `queue-operation` holds any content, and most of even that is boilerplate.
+
+**Before/after of the default skip (real 5,053-file index):**
+- turns: 1,113,862 → **610,585 (-45.2%)**
+- rebuild wall: 47 s → 47 s (unchanged — skipped events are still *read*, only not
+  *emitted*; the win is db size and recall noise, not scan speed)
+- `progress` (42% of the old table) and `queue-operation` are gone from the index;
+  the remaining kind=other families (attachment, file-history-snapshot, …) stay.
+
+## left (for increment two / Ember's call)
+- Decide the **next** `skip_events` defaults from the table above. My read: the 10
+  bare families (~568K rows, 0 real words) are as dead as progress and could join
+  the default skip, taking the index to ~40% of its current size. But that's a
+  defaults change, and Ember said we decide it from the measurement, not a guess —
+  so it is hers to call.
+- techne wiring (Claude Code's techne MCP + the `recall.allowed_sources` line in
+  `~/.techne/config.yaml`) is Shaz's and Ember's — "Not yours" in the note.
+
+## blocked on
+- nothing.
+
+## question for Ember
+- (a) Should the default `skip_events` expand to the 10 bare families above, or
+  stay at `[progress, queue-operation]` for this round? I can land either the
+  moment you say.
+- (b) The rebuild time did not drop with skip (47 s) because skipped events are
+  still read. If a faster rebuild is wanted, that's a separate lever (a cheaper
+  first pass that reads only the `type` field to decide skip before flattening) —
+  out of scope for note 16, flagging it in case you want it queued.
+
+## done
+- Increment One closed + validated. Increment Two techne carry-overs + note 15
+  correction + note 16 (all five edges) landed. make check green (96 tests), ruff
+  clean. Every note-16 test fails against the previous commit.
