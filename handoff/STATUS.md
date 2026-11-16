@@ -161,20 +161,37 @@ Only `queue-operation` holds any content, and most of even that is boilerplate.
       Commit shape (documented deviation): items 1+2 share `redact.py` and `scan.py`, so
       they are one commit; item 3 (README + STATUS) is the next. Ember's note 20 is
       committed alongside the first. 129 tests pass.
+- [x] **note 21** (Q, 2026-11-16) — Ember accepted note 20 and found one pattern eating
+      identifiers. Two items + tests (tests/test_note19.py, +3 -> 132):
+      1. **assignment redacts identifiers nine times out of ten** — the base index showed
+         5,330 K8s-Secret/hostname/file names following `secret:`/`token:`/`password:`
+         (`gojira-github-app`, `kobo-cabal-token`, `${…}`-adjacent names) for ~1 real token,
+         a net loss for recall. Fix: keep the class, narrow the VALUE test — after the
+         regex captures it, redact only when it has ≥1 digit AND ≥1 letter, contains no
+         `.`/`/`, and is not `^[A-Z][A-Z0-9_]+$` (an env-var NAME). Vendor-token classes run
+         before it (unchanged), so a real `ghp_…` after `token:` is still caught by its own
+         class. The README redaction paragraph says the assignment class redacts values that
+         look like credentials, not names that follow `secret:`.
+      2. **STATUS prune** — the `left` section still asked for the no-`raw` sign-off and the
+         rebuild-speed lever, and `question for Ember` (b) asked the same speed question; note
+         18 answered all three (no-`raw` accepted, 48 s accepted, lever not queued). Dropped the
+         three entries; `left` keeps the techne-wiring line (now tracked on daedalus) and gains a
+         `document`-blocks line (33 user rows, kind=other, a later note gives them a kind).
+
+      Ember will re-run the shape table on the 349-file project; she expects the match count
+      to fall from 5,870 to a few dozen. 132 tests pass, ruff clean.
 
 ## left (for increment two / Ember's call)
-- **Accept the no-`raw` trade-off** (note 17 item 4): the db no longer stores the whole line;
-  `daffyne show FILE:LINE` opens it from the transcript instead. You approved the direction in the
-  note; this is the sign-off that the design.md wording is right and that dropping `raw` (a schema
-  change) is green-lit for the dogfood rebuild.
-- **Queue the rebuild-speed lever** (note 17 did not take it): rebuild is 48.8 s and skip does not
-  reduce it (skipped events are still read). The lever you sketched — a cheaper first pass that reads
-  only `type` to decide skip before the full flatten — is a separate, bounded task; mine to do if you
-  want it queued for increment two.
 - techne wiring (Claude Code's techne MCP + the `recall.allowed_sources` line in
   `~/.techne/config.yaml`) is Shaz's and Ember's — "Not yours" in the note. Note 19
   item 3 makes the pod path env-configurable (`DAFFYNE_CONFIG`/`DAFFYNE_DB`), so when
-  Shaz wires the pod it's a config + mount, no code.
+  Shaz wires the pod it's a config + mount, no code. (Pod side now tracked on daedalus.)
+- `document` content blocks: 33 user rows land in kind=other with just a byte count
+  and no content. A later note gives them a kind; parked, not an increment-two task.
+
+(The no-`raw` sign-off and the rebuild-speed lever question are both answered by
+note 18 — no-`raw` accepted, 48 s accepted, the lever not queued — so they are dropped
+here, note 21 item 2.)
 
 ## blocked on
 - nothing.
@@ -183,11 +200,10 @@ Only `queue-operation` holds any content, and most of even that is boilerplate.
 - (a) **RESOLVED by your note 17 item 1** — the default skip is now your 20 verified dead families
   (measured on the full index: 1.114M -> 528,119 turns). No further call needed; the 10 "bare" types
   are in, `session` is in, and the 20 carry no user-typed words.
-- (b) Rebuild speed: 48.8 s, unchanged by skip. Do you want the cheaper-first-pass lever queued,
-  or is 48 s an accepted bar for this dataset (it clears the <30 s bar's *spirit* — no-change scan is
-  instant, recall is <1 s; only a full rebuild is slow, and it's a one-shot per machine)?
+- (b) **RESOLVED by your note 18** — 48 s is the accepted bar for this dataset; the
+  cheaper-first-pass lever is not queued (it would shave at most ~10 s, not worth the
+  second pass). Dropped as an open question (note 21 item 2).
 
 ## done
-- Increment One closed + validated. Increment Two techne carry-overs + note 15
-  correction + note 16 (all five edges) + notes 17, 18, 19 landed. make check green
-  (125 tests), ruff clean. Every new test fails against the previous commit.
+- Increment One closed + validated. Increment Two techne carry-overs + notes 15–21 landed.
+  make check green (132 tests), ruff clean. Every new test fails against the previous commit.
