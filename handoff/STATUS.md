@@ -251,7 +251,22 @@ Only `queue-operation` holds any content, and most of even that is boilerplate.
          (100 KB hex row redacts in <50 ms, fails at `efa01d2`) + `test_url_credential_glued_digit_divergence`
          added; the free-blocks test's comment now names the regex, and its two builds are ~2 s
          (was ~10 s). `make check` 135 pass in 4.6 s (bar was 5), ruff clean. My live all-kinds
-         number can't be produced here — Ember's rerun supplies it (it may come in under 18 s).
+         number is in note 25 (Ember's rerun).
+
+      Live (Ember, 349-file project, fresh files; note 25), the full table:
+
+      | build | note 22 | note 23 | note 24 | unredacted |
+      |---|---|---|---|---|
+      | all-kinds redact | 97.6 s / 281.8 MB | 18.6 s / 282.1 MB | **17.9 s / 278.4 MB** | 14.0 s / 279.7 MB |
+      | ship (text+thinking) redact | 38.2 s / 120.07 MB | 9.1 s / 120.07 MB | **8.7 s / 120.07 MB** | 7.6 s / 120.07 MB |
+
+      Free blocks equal the unredacted builds to the block (all-kinds 1062-822-240, ship
+      458-255-203). Redacted rows 831 / 85, markers 831 / 85. Secret shapes all 0 on both
+      (private-key header/footer, unredacted url credential, JWT, GitHub token). `recall "SSO
+      reauth"` on the ship index still lands on the 2026-06-05 row naming PR #129. The regex
+      fix bought under a second here (this project has no long lowercase run); redaction's
+      whole cost is now 3.9 s / 197,906 rows and 1.1 s / 75,799 (the Python `redact()` loop).
+      The index that would have stalled (a hex dump in a tool result) is now safe.
 
 ## left (for increment two / Ember's call)
 - techne wiring (Claude Code's techne MCP + the `recall.allowed_sources` line in
