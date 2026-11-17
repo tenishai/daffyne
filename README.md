@@ -170,6 +170,22 @@ scrubbed; your laptop's config is untouched. For scale: on the 349-file, 197,906
 project, `kinds: [text, thinking], redact: true` produces a 121 MB index holding
 75,799 rows (build ~9 s, ~6 s of that the redaction pass).
 
+## Testing
+
+`make check` is the gate before any commit (the suite + ruff). Two more targets, from
+note 26, make the expensive proofs one command:
+
+- `make negcheck OLD=<sha> TEST=<file> [K=<pytest -k expr>]` — runs the test file
+  against an old commit, hermetically (`scripts/provenegative`), and proves the run
+  imported the worktree's package. A negative test (must FAIL on the old commit,
+  PASS on the new) exits 0 when it HOLDS and 1 when it is BROKEN. Example:
+  `make negcheck OLD=efa01d2 TEST=tests/test_note19.py K=url_credential`.
+- `make bench` — `scripts/bench.py`, the live bench. Set `DAFFYNE_BENCH_ROOT`
+  (a corpus dir) and `DAFFYNE_BENCH_OUT` (an output `.duckdb`); it runs the four
+  configs in `bench/` and prints one table of took / bytes / blocks / redacted /
+  marker / the five secret-shape counts / the anchor. **Counts only — it never
+  prints a row's text.** See `bench/README.md`.
+
 ## Using Daffyne from techne
 
 Daffyne plugs into techne's recall as a source, so a reader gets both the curated

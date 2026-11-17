@@ -1,0 +1,11 @@
+# note 26 item 2: bench config, the "ship" build WITHOUT redaction (text +
+# thinking, redact OFF) — the unredacted baseline for the ship row. db from
+# $DAFFYNE_BENCH_OUT, root from $DAFFYNE_BENCH_ROOT.
+db: "${DAFFYNE_BENCH_OUT}"
+roots:
+  claude-code:
+    - "${DAFFYNE_BENCH_ROOT}"
+kinds:
+  - text
+  - thinking
+redact: false

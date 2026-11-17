@@ -1,0 +1,2 @@
+{"type": "user", "message": {"role": "user", "content": "what did we decide about caching"}}
+{"type": "assistant", "message": {"role": "assistant", "content": "we decided the cache lives at the edge"}}

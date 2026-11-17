@@ -1,0 +1,209 @@
+#!/usr/bin/env python3
+"""provenegative — run a test file against an OLD commit, hermetically, and prove
+it failed against the OLD code (not the new).
+
+Adopted from the builder's notebook (note 26 item 1): the "does this test fail on
+the old commit?" check that a negative test needs, done so the run PROVES which
+code it imported. A "negative test" (must FAIL on the old commit, PASS on the new)
+is worthless unless the run proves it imported the OLD package. The recurring
+failure it prevents: a scratch venv with the old commit installed *editable*,
+where an absolute-path `pytest` run from ANOTHER cwd silently imports the NEW
+package off the cwd — so the "old code" run was actually the new code.
+
+What it does:
+1. throwaway `git worktree add --detach <tmp> <COMMIT>` (never touches the repo)
+2. throwaway venv with the worktree installed editable + pytest (`PYTHON=` picks
+   the interpreter; PEP-660 editable needs >= 3.9)
+3. copies the test file into the worktree (a negative test may be NEW, absent from
+   the old commit)
+4. runs pytest from INSIDE the worktree cwd (so the old editable install wins)
+5. the non-negotiable: prints the resolved `__file__` of every named PKG; a
+   resolve into the NEW repo (or nowhere) makes the run VOID
+6. verdict: FAIL on old -> "NEGATIVE HOLDS" (exit 0); PASS on old -> "NEGATIVE
+   BROKEN (bug)" (exit 1); void -> exit 2. Always removes the worktree + venv.
+
+Usage:
+  provenegative REPO COMMIT PKG [PKG ...] TEST [-k EXPR]
+  provenegative --help
+
+  REPO    path to the git repo (also the run cwd base)
+  COMMIT  the OLD commit the negative test must fail against
+  PKG     package dir name under the repo root to verify (e.g. daffyne); may be
+          given multiple times; all must resolve into the worktree
+  TEST    path to the test file (relative to REPO)
+  -k EXPR optional pytest `-k` expression (test selection), passed through
+
+Only ever touches a throwaway worktree under the temp dir and a throwaway venv;
+both are removed on exit (including on failure). It never commits in the worktree,
+so it cannot touch a human's git history.
+"""
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+MACHINE_NAME = "Daffyne Probe"
+MACHINE_EMAIL = "daffyne-probe@localhost"  # reserved if a future mode commits here
+
+_FALLBACKS = [  # last resort if neither PYTHON= nor the running interpreter is modern
+    "/Users/shaz/src/git/daffyne/.venv/bin/python",
+]
+
+
+def _pick_python() -> str:
+    """PYTHON= override > the running interpreter (if modern) > a known venv."""
+    override = os.environ.get("PYTHON")
+    if override and os.path.exists(override):
+        return override
+    if sys.version_info[:2] >= (3, 9):
+        return sys.executable
+    for fb in _FALLBACKS:
+        if os.path.exists(fb):
+            return fb
+    return sys.executable
+
+
+def sh(cmd, cwd=None, check=True):
+    print(f"  $ {cmd}", file=sys.stderr)
+    r = subprocess.run(cmd, shell=True, cwd=cwd, text=True, capture_output=True)
+    if check and r.returncode != 0:
+        sys.stderr.write(r.stdout + "\n" + r.stderr + "\n")
+        raise SystemExit(f"command failed ({r.returncode}): {cmd}")
+    return r
+
+
+def main():
+    a = sys.argv[1:]
+    if not a or a[0] in ("-h", "--help"):
+        print(__doc__)
+        return 0
+    if a[0] == "--list":
+        print(os.path.dirname(os.path.abspath(__file__)))
+        return 0
+
+    # split an optional trailing `-k EXPR`
+    kexpr = None
+    if "-k" in a:
+        i = a.index("-k")
+        if i + 1 < len(a):
+            kexpr = a[i + 1]
+            del a[i:i + 2]
+        else:
+            sys.stderr.write("error: -k needs an argument\n")
+            return 2
+
+    repo, commit, *rest = a
+    test = rest[-1]
+    pkgs = rest[:-1]
+    if not pkgs:
+        sys.stderr.write("error: name at least one PKG dir (the import to verify)\n")
+        return 2
+
+    base = tempfile.mkdtemp(prefix="provenegative.")
+    wt = os.path.join(base, "wt")
+    venv = os.path.join(base, "venv")
+    print(f"worktree: {wt}\nvenv:     {venv}")
+
+    try:
+        # 1. throwaway worktree at the OLD commit (detached; never touches the repo)
+        sh(f'git -C "{repo}" worktree add --detach "{wt}" {commit}')
+
+        # 2. throwaway venv with the OLD commit installed editable + pytest
+        py = _pick_python()
+        print(f"venv python: {py}")
+        sh(f'"{py}" -m venv "{venv}"')
+        pyp = os.path.join(venv, "bin", "python")
+        sh(f'"{pyp}" -m pip install -q -e "{wt}" pytest')
+
+        # 3. copy the test file into the worktree (a negative test may be NEW)
+        src_test = os.path.join(repo, test)
+        if not os.path.exists(src_test):
+            sys.stderr.write(f"error: test file not found: {src_test}\n")
+            return 2
+        dst_test = os.path.join(wt, test)
+        os.makedirs(os.path.dirname(dst_test), exist_ok=True)
+        shutil.copyfile(src_test, dst_test)
+
+        # a negative test may not have existed at the OLD commit; the same can be
+        # true of the tool itself if it was added recently. When the worktree
+        # (the old commit) lacks this script, copy the CURRENT one in so the run
+        # is reproducible at that commit. Only a copy of this file — it does not
+        # change what the test imports (the package under test is the worktree's).
+        self_path = os.path.abspath(__file__)
+        if not os.path.exists(os.path.join(wt, "scripts", "provenegative")) \
+                and os.path.basename(self_path) == "provenegative":
+            os.makedirs(os.path.join(wt, "scripts"), exist_ok=True)
+            shutil.copyfile(self_path, os.path.join(wt, "scripts", "provenegative"))
+            print("  (note: worktree lacked scripts/provenegative; copied the current one in)", file=sys.stderr)
+
+        # 4. run pytest FROM INSIDE the worktree cwd so the old editable install
+        #    wins over any new package on the cwd's sys.path.
+        pytest_args = [pyp, "-m", "pytest", "-q", "--capture=no", test]
+        if kexpr:
+            pytest_args += ["-k", kexpr]
+        r = subprocess.run(pytest_args, cwd=wt, text=True, capture_output=True)
+        out = r.stdout + r.stderr
+
+        # 5. PROOF: which package did the run import? For each named pkg, ask the
+        #    venv (from inside the worktree cwd) where it resolves, and require it
+        #    to be the worktree (or a valid top-level namespace pkg). A resolve
+        #    into the NEW repo (or nowhere) means the run silently used the NEW
+        #    code -> the result is VOID.
+        print("\n--- which code did the run import? (the non-negotiable) ---")
+        probe = "\n".join(
+            f"import {p}; print('{p}', getattr({p}, '__file__', None))"
+            for p in pkgs)
+        pr = subprocess.run([pyp, "-c", probe], cwd=wt, text=True,
+                            capture_output=True)
+        print(pr.stdout, end="")
+        wt_real = os.path.realpath(wt)
+        repo_real = os.path.realpath(repo)
+        resolved_ok = pr.returncode == 0
+        if pr.returncode != 0:
+            sys.stderr.write(pr.stderr + "\n")
+        for line in (pr.stdout or "").splitlines():
+            parts = line.split(None, 1)
+            if len(parts) != 2:
+                continue
+            name, path = parts
+            if path is None or path == "None":
+                # a top-level namespace package (no __init__.py): __file__ is None
+                # but it imported fine from the worktree cwd. Valid — the trap we
+                # guard is resolving into ANOTHER repo, not a None file.
+                print(f"  ok {name} -> namespace pkg (imported from worktree cwd)")
+                continue
+            norm = os.path.realpath(path)
+            if norm.startswith(wt_real + os.sep):
+                print(f"  ok {name} -> worktree")
+            elif norm.startswith(repo_real + os.sep):
+                print(f"  !! {name} resolved into the NEW repo {path}")
+                resolved_ok = False
+            else:
+                print(f"  !! {name} resolved OUTSIDE the worktree: {path}")
+                resolved_ok = False
+
+        # 6. verdict
+        print("\n--- pytest result (run against the OLD commit) ---")
+        for line in out.strip().splitlines()[-3:]:
+            print(line)
+        if not resolved_ok:
+            print("\nVOID: the run did not import the worktree's package; the "
+                  "result proves nothing. Fix the run, retry.")
+            return 2
+        if r.returncode != 0:
+            print(f"\nNEGATIVE HOLDS (correct): the test FAILS against the old "
+                  f"commit {commit} and passes on the new code.")
+            return 0
+        print(f"\nNEGATIVE BROKEN (bug): the test PASSES against the old commit "
+              f"{commit} — it does not guard the bug it claims to.")
+        return 1
+    finally:
+        # clean up: remove the worktree (registered in the repo) and the venv.
+        sh(f'git -C "{repo}" worktree remove --force "{wt}"', check=False)
+        sh(f'git -C "{repo}" worktree prune', check=False)
+        shutil.rmtree(base, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

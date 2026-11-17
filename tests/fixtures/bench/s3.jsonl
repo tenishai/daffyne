@@ -1,0 +1,2 @@
+{"type": "user", "message": {"role": "user", "content": "and the ttl"}}
+{"type": "assistant", "message": {"role": "assistant", "content": "ttl is thirty minutes"}}

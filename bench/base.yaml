@@ -1,0 +1,16 @@
+# note 26 item 2: bench config, the BASE (all six kinds, redact OFF). The db
+# path comes from $DAFFYNE_BENCH_OUT (bench.py deletes it first, so each config
+# builds a fresh file); roots are the claude-code corpus under
+# $DAFFYNE_BENCH_ROOT. Nothing here is absolute — the env vars own the paths.
+db: "${DAFFYNE_BENCH_OUT}"
+roots:
+  claude-code:
+    - "${DAFFYNE_BENCH_ROOT}"
+kinds:
+  - text
+  - thinking
+  - tool_use
+  - tool_result
+  - image
+  - other
+redact: false

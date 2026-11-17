@@ -1,0 +1,14 @@
+# note 26 item 2: bench config, all six kinds + redact ON (the "all-kinds" build).
+# db from $DAFFYNE_BENCH_OUT (deleted first), root from $DAFFYNE_BENCH_ROOT.
+db: "${DAFFYNE_BENCH_OUT}"
+roots:
+  claude-code:
+    - "${DAFFYNE_BENCH_ROOT}"
+kinds:
+  - text
+  - thinking
+  - tool_use
+  - tool_result
+  - image
+  - other
+redact: true

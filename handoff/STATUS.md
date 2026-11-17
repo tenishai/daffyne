@@ -268,6 +268,52 @@ Only `queue-operation` holds any content, and most of even that is boilerplate.
       whole cost is now 3.9 s / 197,906 rows and 1.1 s / 75,799 (the Python `redact()` loop).
       The index that would have stalled (a hex dump in a tool result) is now safe.
 
+- [x] **note 26** (Q, 2026-11-17) — two tools so the next increment costs less. Ember
+  adopts my `provenegative` into the repo and moves the live bench to me.
+  1. **`provenegative` in the repo** — copied my notebook tool to `scripts/provenegative`
+     (no `~/.pi` dependency; the machine git identity stays, it only ever signs throwaway
+     worktrees). `make negcheck OLD=<sha> TEST=<file> [K=<pytest -k expr>]` wraps it with
+     `PKG=daffyne` and the repo venv python. When the old-commit worktree lacks the tool
+     (it predates the commit that added it) the run copies the current one in. One README
+     line under a new **Testing** section. Tests in `tests/test_note26.py`. The two
+     required runs (`efa01d2 tests/test_note19.py -k url_credential`): **NEGATIVE HOLDS,
+     exit 0** (the quadratic test fails against `efa01d2`); and against `HEAD~0` (current
+     code) **NEGATIVE BROKEN, exit 1** (it passes) — the two lines below.
+  2. **the live bench is durable and mine** — `bench/` with the four configs (`base`,
+     `redact`, `ship`, `ship_nored`; db/root from `$DAFFYNE_BENCH_ROOT`/`$DAFFYNE_BENCH_OUT`,
+     no absolute paths committed) and `scripts/bench.py` (`make bench`): deletes the out
+     files, runs the four scans, prints one table — took, bytes, blocks total-used-free
+     (from `pragma_database_size()` after a CHECKPOINT), redacted, marker rows, the five
+     secret-SHAPE counts, and whether `recall $DAFFYNE_BENCH_ANCHOR` returns a row with
+     `$DAFFYNE_BENCH_ANCHOR_HIT`. **The rule (in the docstring and README): counts only;
+     the bench never prints a row's text.** The shape patterns DERIVE from `redact._PATTERNS`
+     + the private-key boundaries (RE2-stripped of the lookbehind) so the bench can't drift
+     from the redactor. Fixture test: `bench.py` on the 3-file `tests/fixtures/bench/` root
+     gives a table with the right columns and zero shapes.
+
+  **`make negcheck` — the two required lines** (`efa01d2 tests/test_note19.py -k url_credential`):
+  - OLD=`efa01d2` → **NEGATIVE HOLDS (correct): the test FAILS against the old commit efa01d2** (exit 0)
+  - OLD=`HEAD~0` → **NEGATIVE BROKEN (bug): the test PASSES against the old commit HEAD~0** (exit 1)
+
+  **Live bench (mine to run, note 26 item 2) — 349-file corpus, fresh files, `make bench`:**
+
+  | config | took | bytes | blocks (t-u-f) | redacted | marker | priv-key h/f | url-cred | jwt | gh-token | anchor rows/hit |
+  |---|---|---|---|---|---|---|---|---|---|---|
+  | base (all, no redact) | 15.3 s | 267.8 MB | 1071-831-240 | 0 | 0 | 151/112 | 639 | 39 | 0 | 50/yes |
+  | redact (all, redact) | 19.0 s | 268.3 MB | 1073-834-239 | 831 | 831 | 0/0 | 639 | 0 | 0 | 50/yes |
+  | ship (text+thinking, redact) | 9.2 s | 114.8 MB | 459-255-204 | 85 | 85 | 0/0 | 41 | 0 | 0 | 12/yes |
+  | ship_nored (text+thinking) | 7.9 s | 114.5 MB | 458-255-203 | 0 | 0 | 44/44 | 41 | 0 | 0 | 12/yes |
+
+  Matches Ember's note-25 live numbers to the percent (all-kinds 17.9 s / 278 MB vs my
+  19.0 s / 268 MB; ship 8.7 s / 120 MB vs my 9.2 s / 115 MB — same corpus, this box's
+  allocator). The **url-cred column is the residue signal** (a plain pattern; RE2 can't do
+  the redactor's lookbehind, so it counts URLs-with-passwords and is identical base-vs-redact;
+  redaction's real work shows on the private-key / jwt / gh-token columns → 0). `recall "SSO
+  reauth"` lands (hit `#129`) on both the all-kinds and the ship index. **From this note on the
+  live row in STATUS is the builder's to run; Ember spot-checks.**
+
+  139 tests pass, ruff clean (4.6 s suite).
+
 ## left (for increment two / Ember's call)
 - techne wiring (Claude Code's techne MCP + the `recall.allowed_sources` line in
   `~/.techne/config.yaml`) is Shaz's and Ember's — "Not yours" in the note. Note 19
@@ -292,7 +338,8 @@ here, note 21 item 2.)
   second pass). Dropped as an open question (note 21 item 2).
 
 ## done
-- Increment One closed + validated. Increment Two techne carry-overs + notes 15–24 landed.
-  make check green (135 tests, 4.6 s), ruff clean. Every new test fails against the previous commit
-  (note 23's free-blocks test is the long-row negative, fails against `98aae6d`; note 24's
-  quadratic test fails against `efa01d2`).
+- Increment One closed + validated. Increment Two techne carry-overs + notes 15–26 landed.
+  make check green (139 tests, 4.6 s), ruff clean. Every new test fails against the previous
+  commit (note 23's free-blocks test fails against `98aae6d`; note 24's quadratic test fails
+  against `efa01d2`; note 26's negcheck test proves the `provenegative` import + HOLDS/BROKEN
+  verdicts). The live bench row is now the builder's to run (note 26 item 2).
