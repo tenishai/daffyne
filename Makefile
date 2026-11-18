@@ -1,9 +1,12 @@
 # daffyne — the commands that gate every commit
 PY ?= .venv/bin/python
 
-check: ## tests + lint, the gate before any commit
-	$(PY) -m pytest tests/ -q
+check: ## tests + lint, the gate before any commit (negcheck tool tests excluded, note 27 item 3)
+	$(PY) -m pytest tests/ -q -m "not negcheck"
 	$(PY) -m ruff check daffyne tests
+
+check-tools: ## integration tests of scripts/provenegative (worktree+venv); excluded from `check`
+	$(PY) -m pytest tests/ -q -m "negcheck"
 
 dev: ## create the venv with the dev extras
 	uv venv .venv --python 3.12 && uv pip install --python $(PY) -e '.[dev]'
@@ -21,4 +24,4 @@ negcheck:
 bench:
 	$(PY) scripts/bench.py
 
-.PHONY: check dev negcheck bench
+.PHONY: check check-tools dev negcheck bench

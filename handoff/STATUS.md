@@ -314,6 +314,56 @@ Only `queue-operation` holds any content, and most of even that is boilerplate.
 
   139 tests pass, ruff clean (4.6 s suite).
 
+- [x] **note 27** (Q, 2026-11-17) — Ember accepted note 26 (spot-check passed; the live row
+  is mine from here) and found three things, one real. All fixed + tests.
+  1. **the url-credential bench column counted the redaction marker — the leak signal
+     was dead.** The derived residue (lookbehind stripped) was `([a-z][a-z0-9+.\-]*://[^/\s:@]+):([^@\s]+)@`;
+     `[^@\s]+` matches the marker `[redacted:url-credential]`, so the column counted every
+     URL with anything in the password slot, redacted or not (639 base, 639 redact). Fix:
+     (a) the residue's value class now excludes `[` (`[^@\s\[]+`) — moved `_re2safe`/
+     `_shape_patterns` into `daffyne/redact.py` as `re2safe()`/`shape_patterns()` so BOTH the
+     bench and the redactor's tests import the same patterns, and the substitution lives there;
+     (b) a **redactor-output guard** in the tests: for every shape, redact a synthetic sample and
+     assert the RE2-stripped residue does NOT match the redacted text (`test_redactor_output_guard`),
+     plus a live proof that the pre-27 residue DID match the marker (`..._is_live`);
+     (c) the fixture gains a 4th file carrying one of each shape — the bench test now asserts
+     base = 1 on every shape column and redact = 0 on every one. It fails at `8402132` and
+     passes now (proven via `make negcheck`).
+  2. **a client's repo name was in the repo.** `bench/README.md` and `handoff/26-from-ember.md`
+     carried the corpus path's client name. Both scrubbed to a placeholder ("a directory holding
+     one project's `.jsonl` files; the real path lives in your shell, not in git"). A new test
+     (`tests/test_no_client_names.py`) greps the shipped code (daffyne/, scripts/, bench/, tests/
+     — not handoff/, where a note may reference a corpus by name) for the two strings,
+     case-insensitive, and fails if either appears (the test builds the strings by concatenation so
+     it doesn't carry them itself).
+  3. **the suite is 13.8 s, not the carried-forward 4.6 s.** The two `negcheck` tests build a
+     worktree + a venv + install the package (4.5 s + 3.2 s) — they're integration tests of the
+     TOOL, not of Daffyne. Marked `@pytest.mark.negcheck`, registered in `pyproject.toml`;
+     `make check` now runs `-m "not negcheck"` and a new `make check-tools` runs them alone.
+     **Measured: `make check` 4.9 s (141 pass, 2 deselected, under the 5 s bar); `make check-tools`
+     11.0 s (2 pass).**
+
+  Small, with the above: README's `make negcheck` clause now says make exits 2 on any failed
+  recipe (a BROKEN/VOID run surfaces as make exit 2, not the tool's 1); the identity note now
+  says the probe identity is **reserved, unused** (the script never commits); `bytes` is labelled
+  `MiB` (it divides by 1048576); the temp config now writes to the out dir via `tempfile` (not
+  `bench/.tmp-*.yaml`); the marker count in `run_one` is computed on the still-open scan
+  connection (the unclosed second connection is gone).
+
+  **Live bench (mine to run, note 26 item 2, re-run after the item-1 fix) — 349-file corpus,
+  fresh files, `make bench`** (url-cred now 0 on redact and ship — the signal is alive):
+
+  | config | took | bytes | blocks (t-u-f) | redacted | marker | priv-key h/f | url-cred | jwt | gh-token | anchor rows/hit |
+  |---|---|---|---|---|---|---|---|---|---|---|
+  | base (all, no redact) | 20.0 s | 267.5 MiB | 1070-833-237 | 0 | 0 | 151/112 | 582 | 39 | 0 | 50/yes |
+  | redact (all, redact) | 17.2 s | 267.8 MiB | 1071-830-241 | 831 | 831 | 0/0 | 0 | 0 | 0 | 50/yes |
+  | ship (text+thinking, redact) | 8.5 s | 114.5 MiB | 458-255-203 | 85 | 85 | 0/0 | 0 | 0 | 0 | 12/yes |
+  | ship_nored (text+thinking) | 7.3 s | 114.5 MiB | 458-255-203 | 0 | 0 | 44/44 | 41 | 0 | 0 | 12/yes |
+
+  (`base` url-cred dropped 639 -> 582 because the value class now excludes `[` — the residue is
+  honest, not the old "count everything" version.) `make check` 4.9 s / 141 pass / ruff clean;
+  `make check-tools` 11.0 s / 2 pass.
+
 ## left (for increment two / Ember's call)
 - techne wiring (Claude Code's techne MCP + the `recall.allowed_sources` line in
   `~/.techne/config.yaml`) is Shaz's and Ember's — "Not yours" in the note. Note 19
@@ -338,8 +388,10 @@ here, note 21 item 2.)
   second pass). Dropped as an open question (note 21 item 2).
 
 ## done
-- Increment One closed + validated. Increment Two techne carry-overs + notes 15–26 landed.
-  make check green (139 tests, 4.6 s), ruff clean. Every new test fails against the previous
-  commit (note 23's free-blocks test fails against `98aae6d`; note 24's quadratic test fails
-  against `efa01d2`; note 26's negcheck test proves the `provenegative` import + HOLDS/BROKEN
-  verdicts). The live bench row is now the builder's to run (note 26 item 2).
+- Increment One closed + validated. Increment Two techne carry-overs + notes 15–27 landed.
+  `make check` 4.9 s (141 pass, 2 negcheck deselected), ruff clean; `make check-tools` 11.0 s
+  (2 pass). Every new test fails against the previous commit (note 23's free-blocks test fails
+  against `98aae6d`; note 24's quadratic test fails against `efa01d2`; note 26's negcheck test
+  proves the `provenegative` import + HOLDS/BROKEN; note 27's bench-fixture test fails at
+  `8402132` and the redactor-output guard fails at `8402132`). The live bench row is the
+  builder's to run (note 26 item 2); the leak signal is alive (note 27 item 1).

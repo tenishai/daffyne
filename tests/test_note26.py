@@ -5,8 +5,11 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 from pathlib import Path
+
+import pytest
 
 REPO = Path(__file__).resolve().parent.parent
 VENV_PY = REPO / ".venv" / "bin" / "python"
@@ -17,7 +20,7 @@ FIXTURES = REPO / "tests" / "fixtures" / "bench"
 EXPECTED_COLS = ["config", "took", "bytes", "blocks", "redacted", "marker",
                  "priv-key-header", "priv-key-footer", "url-credential", "jwt",
                  "github-token", "anchor_rows", "anchor_hit"]
-SHAPE_COLS = (5, 6, 7, 8, 9)  # the five shape-count columns in EXPECTED_COLS
+SHAPE_COLS = (6, 7, 8, 9, 10)  # the five shape-count columns in EXPECTED_COLS
 
 
 def _run_bench(root: Path, out: Path, anchor: str, hit: str):
@@ -31,9 +34,10 @@ def _run_bench(root: Path, out: Path, anchor: str, hit: str):
 
 
 def test_bench_fixture_table(tmp_path):
-    """bench.py on the three-file fixture root: a table with the right columns,
-    one row per config, zero shapes (the fixture has no secrets), and the anchor
-    (a word the fixture contains) lands."""
+    """bench.py on the fixture root: one of each secret shape (secret-shapes.jsonl)
+    must read 1 on every shape column in `base` and 0 in `redact` (the redactor
+    kills all five, note 27 item 1), the table has the right columns, and the
+    anchor lands."""
     out = tmp_path / "bench.duckdb"
     r = _run_bench(FIXTURES, out, "deploy", "deploy")
     assert r.returncode == 0, r.stderr
@@ -47,11 +51,40 @@ def test_bench_fixture_table(tmp_path):
     assert len(data) == 4, data
     for row in data:
         assert len(row) == len(EXPECTED_COLS), row
-        for i in SHAPE_COLS:  # zero shapes: the fixture has no secrets
-            assert row[i] == "0", (row, EXPECTED_COLS[i])
     by_cfg = {row[0]: row for row in data}
-    assert by_cfg["base"][EXPECTED_COLS.index("anchor_hit")] == "True"
-    assert by_cfg["redact"][EXPECTED_COLS.index("redacted")] == "0"
+    base = by_cfg["base"]
+    red = by_cfg["redact"]
+    for i in SHAPE_COLS:  # one of each shape -> base sees 1, a well-redacted build 0
+        assert base[i] == "1", (base, EXPECTED_COLS[i])
+        assert red[i] == "0", (red, EXPECTED_COLS[i])
+    assert base[EXPECTED_COLS.index("anchor_hit")] == "True"
+    assert red[EXPECTED_COLS.index("redacted")] == "4"  # the four secret rows changed
+
+
+def test_redactor_output_guard():
+    """note 27 item 1: a residue pattern must never match the redactor's own
+    output — a leak check that agrees with the redactor's *output* is useless.
+    For each shape: redact a synthetic sample, then assert the RE2-stripped
+    residue pattern (the one the bench counts) does NOT match the result."""
+    from daffyne import redact
+    for name, pat in redact.shape_patterns().items():
+        redacted = redact.redact(redact.shape_sample(name))
+        assert redacted is not None
+        assert not re.search(pat, redacted), (
+            f"residue pattern for {name} matched the redactor's own output {redacted!r}")
+
+
+def test_redactor_output_guard_is_live():
+    r"""Prove the guard is not vacuous: with the PRE-note-27 residue
+    (the value class `[^@\s]+`, no `[` exclusion) the url-credential sample's
+    redacted form `postgres://u:[redacted:url-credential]@h` WOULD match — the
+    exclusion is what makes the signal real (this is the defect that dead the
+    column)."""
+    from daffyne import redact
+    redacted = redact.redact(redact.shape_sample("url-credential"))
+    pre_fix = r"[a-z][a-z0-9+.\-]*://[^/\s:@]+:[^@\s]+@"  # the dead (pre-27) residue
+    assert re.search(pre_fix, redacted)  # the pre-fix residue DID count the marker
+    assert not re.search(redact.shape_patterns()["url-credential"], redacted)
 
 
 def test_bench_requires_env():
@@ -73,8 +106,14 @@ def _run_provenegative(commit: str):
         capture_output=True, text=True, cwd=str(REPO))
 
 
+@pytest.mark.negcheck
 def test_negcheck_holds():
-    """A negative test must FAIL against the pre-fix commit (efa01d2)."""
+    """A negative test must FAIL against the pre-fix commit (efa01d2).
+
+    Marked `negcheck`: an integration test of the provenegative TOOL (it builds a
+    worktree + a venv + installs the package — seconds of setup), not of Daffyne,
+    so `make check` excludes it (note 27 item 3) and `make check-tools` runs it
+    alone."""
     assert PROVNEG.exists() and os.access(PROVNEG, os.X_OK)
     r = _run_provenegative("efa01d2")
     assert r.returncode == 0, (r.returncode, r.stderr)
@@ -82,8 +121,10 @@ def test_negcheck_holds():
     assert "ok daffyne -> worktree" in r.stdout  # the import proof
 
 
+@pytest.mark.negcheck
 def test_negcheck_broken():
-    """The same test PASSES against the current code (HEAD~0) -> BROKEN (exit 1)."""
+    """The same test PASSES against the current code (HEAD~0) -> BROKEN (exit 1).
+    Marked `negcheck` (an integration test of the tool, not Daffyne; note 27 item 3)."""
     r = _run_provenegative("HEAD~0")
     assert r.returncode == 1, (r.returncode, r.stderr)
     assert "NEGATIVE BROKEN" in r.stdout

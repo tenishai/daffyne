@@ -29,6 +29,11 @@ include = ["daffyne*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = [
+    # integration tests of the provenegative TOOL (worktree + venv + install):
+    # `make check` runs `-m "not negcheck"`; `make check-tools` runs them alone.
+    "negcheck: integration test of scripts/provenegative (excluded from make check)",
+]
 
 [tool.ruff]
 line-length = 100

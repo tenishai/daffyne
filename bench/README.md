@@ -16,10 +16,12 @@ The four configs:
 ## Running
 
 ```bash
-export DAFFYNE_BENCH_ROOT=~/Backups/framework-my-home-claude-projects-20261112/-home-shaz-src-git-infra-launchpad
+export DAFFYNE_BENCH_ROOT=~/transcripts/one-project   # a dir of one project's .jsonl files
 export DAFFYNE_BENCH_OUT=/tmp/bench.duckdb
 make bench
 ```
+
+(`DAFFYNE_BENCH_ROOT` is the corpus — the real path lives in your shell, not in git.)
 
 `DAFFYNE_BENCH_ANCHOR` (default `SSO reauth`) and `DAFFYNE_BENCH_ANCHOR_HIT`
 (default `#129`) are the recall-landing check; set them for a different corpus.

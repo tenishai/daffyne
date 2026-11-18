@@ -178,8 +178,12 @@ note 26, make the expensive proofs one command:
 - `make negcheck OLD=<sha> TEST=<file> [K=<pytest -k expr>]` — runs the test file
   against an old commit, hermetically (`scripts/provenegative`), and proves the run
   imported the worktree's package. A negative test (must FAIL on the old commit,
-  PASS on the new) exits 0 when it HOLDS and 1 when it is BROKEN. Example:
-  `make negcheck OLD=efa01d2 TEST=tests/test_note19.py K=url_credential`.
+  PASS on the new) exits 0 when it HOLDS and 1 when it is BROKEN. The tool
+  (`scripts/provenegative`) returns 2 for a VOID run (the import didn't resolve in
+  the worktree). Note `make negcheck` propagates the tool's exit, but **make itself
+  exits 2 when any recipe fails** (its own failure code), so a BROKEN or VOID run
+  surfaces as make exit 2, not 1. Run the tool directly for its own 0/1/2 codes.
+  Example: `make negcheck OLD=efa01d2 TEST=tests/test_note19.py K=url_credential`.
 - `make bench` — `scripts/bench.py`, the live bench. Set `DAFFYNE_BENCH_ROOT`
   (a corpus dir) and `DAFFYNE_BENCH_OUT` (an output `.duckdb`); it runs the four
   configs in `bench/` and prints one table of took / bytes / blocks / redacted /

@@ -173,3 +173,48 @@ def redact(text: str | None, extra: list[str] | None = None) -> str | None:
 def count_touched(text: str, new: str) -> bool:
     """True if redaction changed the text (for the `redacted: N` counter)."""
     return text != new
+
+
+def re2safe(pattern: str) -> str:
+    """Strip lookbehind/lookahead so a redactor pattern counts under DuckDB's RE2
+    engine (which has no lookaround). The lookbehind's job (anchor at a run's
+    start) is dropped; the counted residue is the pattern body, which is what
+    redaction should have removed."""
+    return re.sub(r"\(\?<[!=][^)]*\)", "", pattern)
+
+
+def shape_patterns() -> dict[str, str]:
+    r"""The five leak-signal (residue) patterns, DERIVED from the redactor so a leak
+    check can't drift from it. A residue pattern must NEVER match the redactor's own
+    output (note 27 item 1): the url-credential value slot is `[^@\s]+`, which matches
+    the marker `[redacted:url-credential]`, so the derived residue excludes `[` from
+    the value class (`[^@\s\[]+`) — a well-redacted build is then 0 on every column.
+    The five: private-key header/footer + the redactor's own three shape classes
+    (url-credential, jwt, github-token)."""
+    by_class = {c: re2safe(p.pattern) for c, p, _ in _PATTERNS}
+    shapes = {
+        "priv-key-header": _KEY_HEADER.pattern,
+        "priv-key-footer": _KEY_FOOTER.pattern,
+        "url-credential": by_class.get("url-credential", r"[a-z][a-z0-9+.\-]*://[^/\s:@]+:[^@\s]+@"),
+        "jwt": by_class.get("jwt", r"eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]+"),
+        "github-token": by_class.get("github-token", r"gh[pousr]_[A-Za-z0-9]{20,}"),
+    }
+    # The one substitution that keeps a residue from counting the redaction marker:
+    # the url-credential VALUE class (`[^@\s]+`) matches `[redacted:url-credential]`,
+    # so exclude `[` from it. The class appears once (inside the password group), so
+    # replace its first occurrence.
+    shapes["url-credential"] = shapes["url-credential"].replace(r"[^@\s]+", r"[^@\s\[]+", 1)
+    return shapes
+
+
+def shape_sample(shape: str) -> str:
+    """A synthetic sample that matches one shape (for the redactor-output guard
+    test, note 27 item 1) — not a real secret, so it is fine to keep in git."""
+    return {
+        "priv-key-header": "-----BEGIN RSA PRIVATE KEY-----",
+        "priv-key-footer": "-----END RSA PRIVATE KEY-----",
+        "url-credential": "postgres://user:secret@host/db",
+        "jwt": "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0."
+                "dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U",
+        "github-token": "ghp_" + "a1B2c3D4e5F6g7H8i9J0",
+    }[shape]

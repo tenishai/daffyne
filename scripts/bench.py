@@ -33,9 +33,9 @@ spot-checks. `make bench` invokes this.
 from __future__ import annotations
 
 import os
-import re
 import sys
 import time
+import tempfile
 from pathlib import Path
 
 import duckdb
@@ -45,40 +45,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from daffyne.scan import init_db, scan  # noqa: E402
 from daffyne.config import Config  # noqa: E402
 from daffyne.recall import recall as do_recall  # noqa: E402
+from daffyne import redact  # noqa: E402  (shape patterns derive from the redactor)
 
 BENCH = Path(__file__).resolve().parent.parent / "bench"  # bench/*.yaml
 CONFIGS = ["base", "redact", "ship", "ship_nored"]
 
-# RE2-safe shape patterns (no lookaround): the five leak signals. Counted as "rows
-# whose text matches" — a well-redacted build is 0 on every one.
-from daffyne import redact  # noqa: E402  (shape patterns derive from the redactor)
-
-def _re2safe(pattern: str) -> str:
-    """Strip lookbehind/lookahead so a redactor pattern counts under DuckDB's RE2
-    engine (which has no lookaround). The lookbehind's job (anchor at a run's
-    start) is dropped; the counted residue is the pattern body, which is what
-    redaction should have removed."""
-    return re.sub(r"\(\?<[!=][^)]*\)", "", pattern)
-
-
-def _shape_patterns() -> dict:
-    """The shape patterns, DERIVED from the redactor so the bench never drifts from
-    it (the count is a leak signal: a well-redacted build is 0 where the redactor
-    replaces). The five: private-key header/footer + the redactor's own three
-    shape classes (url-credential, jwt, github-token)."""
-    by_class = {c: p.pattern for c, p, _ in redact._PATTERNS}
-    return {
-        "priv-key-header": redact._KEY_HEADER.pattern,
-        "priv-key-footer": redact._KEY_FOOTER.pattern,
-        "url-credential": _re2safe(by_class.get(
-            "url-credential", r"[a-z][a-z0-9+.\-]*://[^/\s:@]+:[^@\s]+@")),
-        "jwt": _re2safe(by_class.get("jwt", r"eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]+")),
-        "github-token": _re2safe(by_class.get(
-            "github-token", r"gh[pousr]_[A-Za-z0-9]{20,}")),
-    }
-
-
-SHAPES = _shape_patterns()
+# The five leak-signal (residue) patterns, DERIVED from the redactor
+# (redact.shape_patterns): a well-redacted build is 0 on every one, and none of
+# them can match the redactor's own marker (note 27 item 1).
+SHAPES = redact.shape_patterns()
 
 
 def _write_config(name: str, root: str, out: str) -> Path:
@@ -91,9 +66,13 @@ def _write_config(name: str, root: str, out: str) -> Path:
     text = (raw.replace("${DAFFYNE_BENCH_ROOT}", root_v)
               .replace("${DAFFYNE_BENCH_OUT}", out_v))
     data = yaml.safe_load(text)
-    tmp = BENCH / f".tmp-{name}.yaml"
-    tmp.write_text(yaml.safe_dump(data, sort_keys=False))
-    return tmp
+    # Temp config lives in the out file's directory (not inside the repo); the
+    # caller unlinks it in a finally.
+    out_dir = Path(os.path.expanduser(out)).parent
+    fd, tmp = tempfile.mkstemp(prefix=f"bench-{name}-", suffix=".yaml", dir=str(out_dir))
+    Path(tmp).write_text(yaml.safe_dump(data, sort_keys=False))
+    os.close(fd)
+    return Path(tmp)
 
 
 def _blocks(db: Path):
@@ -143,11 +122,11 @@ def run_one(name: str, root: str, out: str, anchor: str, hit: str) -> dict:
         took = time.monotonic() - t0
         shapes = _shape_counts(con)
         n, hit_found = _anchor(con, anchor, hit)
+        marker = con.execute(
+            "select count(*) from turns where text like '%[redacted:%'"
+        ).fetchone()[0]  # marker rows, on the same open connection as the scan
         con.close()
         total, used, free, size_bytes = _blocks(db)
-        marker = duckdb.connect(str(db), read_only=False).execute(
-            "select count(*) from turns where text like '%[redacted:%'"
-        ).fetchone()[0]
         return {
             "config": name, "took": took, "bytes": size_bytes,
             "blocks": f"{total}-{used}-{free}",
@@ -194,7 +173,7 @@ def main() -> int:
         for c in cols:
             v = r[c]
             s = (f"{v:.1f}s" if c == "took" else
-                 f"{v / 1048576:.1f}MB" if c == "bytes" else
+                 f"{v / 1048576:.1f}MiB" if c == "bytes" else
                  str(v))
             cells.append(s)
             widths[c] = max(widths.get(c, len(c)), len(s))

@@ -39,7 +39,8 @@ four scans, and prints one table: took, bytes, blocks total-used-free, redacted,
 rows, the five shape counts (plain patterns, RE2-safe), and whether `recall
 "$DAFFYNE_BENCH_ANCHOR"` returns a row containing `$DAFFYNE_BENCH_ANCHOR_HIT`. `make bench`.
 The rule, in the script's docstring and the README: **counts only; the bench never prints
-a row's text.** The root for your runs is `~/Backups/framework-my-home-claude-projects-20261112/-home-shaz-src-git-infra-launchpad`
+a row's text.** The root for your runs is the corpus dir (a directory holding one
+project's Claude Code `.jsonl` files; the real path lives in your shell, not in git).
 (349 files), anchor `SSO reauth`, hit `#129`. Shaz has agreed the corpus may be read by
 your local model; nothing leaves this machine, and the rule above is what makes that fine.
 From this note on, the live row in STATUS is yours; I will spot-check it.
