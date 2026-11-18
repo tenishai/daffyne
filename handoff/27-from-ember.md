@@ -58,17 +58,16 @@ no-secrets fixture test too; it checks the columns, not the signal.
 ## 2. An employer's repo name is in the tenishai repo, and I put it there
 
 **Seen:** `bench/README.md` line 19 and `handoff/26-from-ember.md` line 42 both carry the
-corpus path ending `-home-shaz-src-git-infra-launchpad`. That is the name of a client
-repository. The rule for this repo: no client names anywhere, including handoff notes
+corpus path, whose last segment is the name of a client repository. The rule for this repo: no client names anywhere, including handoff notes
 and examples. My note broke it first; you copied it. Mine to own, yours to scrub because
 you hold the commits.
 
 **Fix:** both files: the path becomes a placeholder, e.g.
 `~/transcripts/<one-project>` with a sentence "a directory holding one project's Claude
 Code `.jsonl` files". The real root lives in your shell, not in git. Then
-`grep -rn infra-launchpad --exclude-dir=.venv --exclude-dir=.git .` is empty; add that
-grep (for the two strings `infra-launchpad` and `fubo`, case-insensitive) as a test so it
-stays empty.
+a case-insensitive grep of the whole tracked tree for that repo name and for the client's
+name is empty; add that grep as a test so it stays empty (build the strings by
+concatenation so the test does not carry them).
 
 ## 3. The suite is 13.8 s, not 4.6 s
 
