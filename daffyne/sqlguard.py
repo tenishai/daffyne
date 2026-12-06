@@ -69,3 +69,31 @@ def validate_select(sql: str) -> str | None:
     if m:
         return f"refused: {m.group(1).upper()} is not allowed in read-only mode"
     return None
+
+
+def open_sql_connection(db_path):
+    """Open the index for an ad-hoc SELECT with file and network access switched off.
+
+    read_only=True stops writes to the database file, but DuckDB table functions
+    (read_text, read_csv, glob, ...) can still read any file the process can, and
+    the keyword guard above does not name them. So the connection loads fts first
+    (recall's match_bm25 needs it; no INSTALL, per handoff/04), then disables
+    external access and extension autoload, and locks the configuration so a later
+    SET cannot undo it.
+    """
+    import duckdb
+
+    con = duckdb.connect(str(db_path), read_only=True)
+    try:
+        try:
+            con.execute("LOAD fts")
+        except duckdb.Error:
+            pass  # recall falls back to ILIKE without fts; the sql tool just lacks it
+        con.execute("SET autoinstall_known_extensions = false")
+        con.execute("SET autoload_known_extensions = false")
+        con.execute("SET enable_external_access = false")
+        con.execute("SET lock_configuration = true")
+    except BaseException:
+        con.close()
+        raise
+    return con
