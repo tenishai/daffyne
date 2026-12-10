@@ -64,6 +64,24 @@ def test_health_false_without_db(tmp_path):
     assert DaffyneSource(str(tmp_path / "missing.duckdb")).health() is False
 
 
+def test_health_true_for_a_frozen_index(src):
+    """An index copied to a pod is never rescanned there (handoff/29): a scan
+    30 days old is still a healthy source. Fails at 575ebad, where a scan older
+    than seven days made health() False."""
+    c = duckdb.connect(src.db_path)
+    c.execute("update indexed_files set scanned_at = now() - interval 30 day")
+    c.close()
+    assert src.health() is True
+
+
+def test_health_false_for_an_empty_index(tmp_path: Path):
+    db = tmp_path / "empty.duckdb"
+    c = duckdb.connect(str(db))
+    c.execute(SCHEMA)
+    c.close()
+    assert DaffyneSource(str(db)).health() is False
+
+
 @pytest.fixture()
 def fixture_db(tmp_path: Path) -> Path:
     """A tmp duckdb built from the existing fixtures, ready for a config to point at."""

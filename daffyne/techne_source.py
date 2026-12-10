@@ -2,7 +2,6 @@
 without it; the entry point is registered in pyproject.toml."""
 from __future__ import annotations
 
-import datetime as _dt
 import os
 
 import duckdb
@@ -28,23 +27,21 @@ class DaffyneSource:
         return duckdb.connect(self.db_path, read_only=read_only)
 
     def health(self) -> bool:
+        """Can this source serve rows: the db file exists, opens read-only, and
+        `turns` holds at least one row. How long ago it was scanned is not asked:
+        an index copied onto an agent's memory volume is never rescanned there,
+        and a diary that stops being consulted a week after the copy would go
+        quiet with nothing saying why (handoff/29). Freshness is the operator's
+        business at `daffyne scan` time."""
         if not os.path.exists(self.db_path):
             return False
         try:
             con = self._con(read_only=True)
-            con.execute("select count(*) from turns")
-            # last scan < 7 days
-            row = con.execute(
-                "select max(scanned_at) from indexed_files"
-            ).fetchone()
-            con.close()
-            if row and row[0] is not None:
-                last = row[0]
-                if not isinstance(last, _dt.datetime):
-                    last = _dt.datetime.fromisoformat(str(last).replace("Z", ""))
-                if _dt.datetime.now(_dt.UTC).replace(tzinfo=None) - last > _dt.timedelta(days=7):
-                    return False
-            return True
+            try:
+                (count,) = con.execute("select count(*) from turns").fetchone()
+            finally:
+                con.close()
+            return count > 0
         except Exception:
             return False
 

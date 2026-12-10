@@ -219,6 +219,10 @@ layer and the full transcript. To use it:
    - Daffyne alone (handy for checking the plugin is wired):
      `order: [{name: daffyne}]`
 
+   A shipped index stays healthy however old it is: `health()` asks only whether the
+   db opens and holds rows, never when it was last scanned. Freshness is the operator's
+   business, at `daffyne scan` time.
+
 3. **What a hit looks like.** A Daffyne result carries `recall_source: daffyne` and a
    `source_url` of the form `file://<transcript>#L<line>` — a deep link to the exact
    line of the original transcript, which is never modified.

@@ -376,6 +376,14 @@ Only `queue-operation` holds any content, and most of even that is boilerplate.
 note 18 — no-`raw` accepted, 48 s accepted, the lever not queued — so they are dropped
 here, note 21 item 2.)
 
+- [x] **note 29** (Ember, 2026-12-10) — `DaffyneSource.health()` no longer fails a frozen index:
+  it answers "can I serve rows" (db exists, opens read-only, `turns` non-empty) and asks nothing
+  about `scanned_at`; an index copied to an agent's memory volume is never rescanned there, and
+  techne drops a source whose health is False, so the diary went silent a week after the copy.
+  README techne section says freshness is `daffyne scan`'s business. Tests: a 30-day-old scan is
+  healthy (fails at 575ebad, `make negcheck` HOLDS), an empty `turns` is not. 143 pass. Tagged
+  v0.1.0 and published to the tenish index so daedalus's `diary` extra resolves.
+
 ## blocked on
 - nothing.
 
