@@ -232,3 +232,7 @@ the CLI uses), so point it at a built index with `daffyne scan` first. On a pod,
 `DAFFYNE_CONFIG` and/or `DAFFYNE_DB` instead — the techne adapter resolves the db from
 those env vars the same way the CLI does (see *Running on a pod* above), so the
 config file and the mounted volume are the only state it needs.
+
+## Licence
+
+MIT. See [LICENSE](LICENSE).

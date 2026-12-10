@@ -140,7 +140,7 @@ back to `ILIKE` and `status` reports `fts: off (reason)`. See handoff/04-from-em
 Python 3.12, `uv`, runtime deps **duckdb + pyyaml** only; `mcp` as an optional extra for
 the server; techne as an optional extra for the plugin (import inside the class, so
 Daffyne installs without techne). pytest beside the code, ruff, `make check`. Tests use
-synthetic transcripts in `tests/fixtures/`, never real ones. AGPL-3.0 like its siblings.
+synthetic transcripts in `tests/fixtures/`, never real ones. MIT, like its siblings.
 No employer names anywhere in the repo. Commits signed off (`git commit -s`).
 
 ## Performance bar
