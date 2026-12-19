@@ -12,7 +12,7 @@ import duckdb
 from .config import Config
 from .recall import recall as do_recall
 from .scan import scan
-from .sqlguard import validate_select
+from .sqlguard import open_sql_connection, validate_select
 
 
 def _open_db(cfg, read_only: bool):
@@ -94,15 +94,22 @@ def cmd_sql(cfg, args) -> int:
     if reason:
         print(reason, file=sys.stderr)
         return 2
-    con = _open_db(cfg, read_only=True)
+    if not cfg.db.exists():
+        print("no database found — run `daffyne scan` first", file=sys.stderr)
+        return 2
+    con = open_sql_connection(cfg.db)
     try:
         res = con.execute(args.query)
         cols = [d[0] for d in res.description]
-        print("\t".join(cols))
-        for row in res.fetchall():
-            print("\t".join("" if v is None else str(v) for v in row))
+        rows = res.fetchall()
+    except duckdb.Error as e:
+        print(f"refused: {str(e).splitlines()[0]}", file=sys.stderr)
+        return 2
     finally:
         con.close()
+    print("\t".join(cols))
+    for row in rows:
+        print("\t".join("" if v is None else str(v) for v in row))
     return 0
 
 

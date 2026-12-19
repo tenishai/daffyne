@@ -9,7 +9,7 @@ import duckdb
 
 from .config import Config
 from .recall import recall as do_recall
-from .sqlguard import validate_select
+from .sqlguard import open_sql_connection, validate_select
 
 TOOLS = [
     {
@@ -82,7 +82,7 @@ def _handle(cfg: Config, method: str, params: dict, req_id):
             if reason:
                 text = reason
             else:
-                con = duckdb.connect(str(cfg.db), read_only=True)
+                con = open_sql_connection(cfg.db)
                 try:
                     res = con.execute(args["select"])
                     cols = [d[0] for d in res.description]
@@ -91,9 +91,13 @@ def _handle(cfg: Config, method: str, params: dict, req_id):
                         "\t".join("" if v is None else str(v) for v in row)
                         for row in res.fetchall()
                     ]
+                    text = "\n".join(lines)
+                except duckdb.Error as e:
+                    # one line, and the server keeps serving (an uncaught error here
+                    # used to end the stdio loop)
+                    text = f"refused: {str(e).splitlines()[0]}"
                 finally:
                     con.close()
-                text = "\n".join(lines)
         else:
             text = f"unknown tool: {name}"
         return {"content": [{"type": "text", "text": text}]}
