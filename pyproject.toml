@@ -1,6 +1,6 @@
 [project]
 name = "daffyne"
-version = "0.1.0"
+version = "0.1.1"
 description = "A diary, not a handbook: indexes every turn of every agent session and answers questions about them."
 readme = "README.md"
 license = "MIT"
