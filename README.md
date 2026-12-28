@@ -9,7 +9,7 @@ DuckDB under the covers.
 ## Quick start
 
 ```bash
-pip install -e .                # pins duckdb==1.2.2 (see handoff/04-from-ember.md)
+pip install -e .                # duckdb 1.5.6 or later, below 2 (see docs/design.md, Constraints)
 
 # point a config at your archives (or use the default ~/.daffyne/config.yaml)
 cat > ~/.daffyne/config.yaml <<'EOF'

@@ -128,9 +128,11 @@ multi-machine merge (spark's transcripts come later as a third root).
 
 ## Constraints
 
-**DuckDB version:** `duckdb==1.2.2` is pinned in `pyproject.toml`. duckdb 2.0.0's fts
-extension is mid-migration (landed 2026-11-12) and cannot create an index; 1.2.2's
-in-tree fts works. Revisit when a 2.x fts release creates an index in a fresh venv with
+**DuckDB version:** `duckdb>=1.5.6,<2` in `pyproject.toml`. duckdb 2.0.0's fts
+extension is mid-migration (landed 2026-11-12) and cannot create an index; 1.5.6's fts
+works. The first pin was 1.2.2, which has no Python 3.14 wheel. The fts extension is
+stored per duckdb version, so a machine moving to a new duckdb needs `INSTALL fts` run
+once by hand, or recall falls back to `ILIKE`. Revisit when a 2.x fts release creates an index in a fresh venv with
 no network.
 
 **FTS loading:** Daffyne only ever `LOAD fts`; it never `INSTALL`s at runtime (a
